@@ -223,6 +223,15 @@
 
 ;; parse-org-table is provided by bone.html-bb (shared with bone-stats).
 
+(defn- para-line?
+  "Is `line` plain paragraph text, i.e. none of the constructs
+  `org->html` handles on their own?"
+  [line]
+  (let [t (str/trim line)]
+    (not (or (str/blank? t)
+             (re-matches #"\*+ .+" line)
+             (re-matches #"[|#].*|:PROPERTIES:|:END:|:CUSTOM_ID:.*" t)))))
+
 (defn org->html [org-text]
   (let [lines (str/split-lines org-text)]
     (loop [i 0, acc (transient []), in-para? false]
@@ -285,10 +294,15 @@
             (str/starts-with? trimmed "#")
             (recur (inc i) acc in-para?)
 
+            ;; Inline markup may span the lines of a filled paragraph
+            ;; (=Not\nacked.=): join them before `org-inline`.
             :else
-            (if in-para?
-              (recur (inc i) (conj! acc (org-inline trimmed)) true)
-              (recur (inc i) (conj! acc (str "<p>" (org-inline trimmed))) true))))))))
+            (let [j    (loop [j (inc i)]
+                         (if (and (< j (count lines)) (para-line? (nth lines j)))
+                           (recur (inc j))
+                           j))
+                  text (org-inline (str/join " " (map str/trim (subvec lines i j))))]
+              (recur j (conj! acc (if in-para? text (str "<p>" text))) true))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Page assembly

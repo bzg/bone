@@ -329,7 +329,11 @@
       (str/replace "<" "&lt;")
       (str/replace ">" "&gt;")
       org-inline-links
-      (str/replace #"=([^=\n\"]+)=" "<code>$1</code>")
+      ;; Org's own borders: = opens after a space or ( and closes
+      ;; before a space or punctuation, so the = of an href is not markup
+      ;; and the code itself may hold quotes and = signs.
+      (str/replace #"(?<=^|[\s({'\"-])=(\S|\S[^\n]*?\S)=(?=$|[\s.,;:!?)}'\"\[-])"
+                   "<code>$1</code>")
       (str/replace #"(?<=\s|^)\*([^*\n]+)\*(?=[\s.,;:!?)]|$)" "<strong>$1</strong>")
       (str/replace #"(?<=\s|^)/([^/\n]+)/(?=[\s.,;:!?)]|$)" "<em>$1</em>")
       (str/replace "\\vert" "|")))
