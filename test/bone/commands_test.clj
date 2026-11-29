@@ -383,6 +383,14 @@
       (is (= superseded-by (detect-lines :bug "Superseded-by: https://list.orgmode.org/orgmode/msg@example.com/\n")))
       (is (= superseded-by (detect-lines :bug "Superseded-by: https://list.orgmode.org/orgmode/msg@example.com\n")))
       (is (= superseded-by (detect-lines :bug "Superseded-by: msg@example.com\n"))))
+    (testing "public-inbox thread view and fragment after the message-id"
+      (doseq [tail ["/T/#t" "/T/" "/t/#u" "/T" "/#t" "/T/#t."]]
+        (is (= superseded-by
+               (detect-lines :bug (str "Superseded-by: https://list.orgmode.org/msg@example.com" tail "\n")))
+            tail)))
+    (testing "an archive URL without a message-id is no message-id"
+      (is (= [] (detect-lines :bug "Superseded-by: https://lists.gnu.org/archive/html/emacs-orgmode/2026-11/msg00183.html\n")))
+      (is (= [] (detect-lines :bug "Superseded-by: https://list.orgmode.org/msg@example.com/raw\n"))))
     (testing "a URL whose @ segment is not the last is no message-id"
       (is (= [] (detect-lines :bug "Superseded-by: https://example.com/foo@bar/baz.html\n"))))
     (testing "Supersedes and the two unsets"

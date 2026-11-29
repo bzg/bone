@@ -104,7 +104,10 @@
         addr     common/address-re                     ; email address (dot required)
         mid      "[^<>\\s]+@[^<>\\s]+"                  ; bracketed message-id
         ;; A bare mid never ends with sentence punctuation either.
-        mid-path "[^/<>\\s]+@[^/<>\\s]*[^/<>\\s.,;:?!]"] ; mid in path or bare
+        mid-path "[^/<>\\s]+@[^/<>\\s]*[^/<>\\s.,;:?!]" ; mid in path or bare
+        ;; What may follow a mid in an archive URL: public-inbox's
+        ;; thread view (/T/, /t/) and a fragment (#t, #u, ...).
+        url-tail "(?:/(?:[Tt]/?)?)?(?:#[^\\s]*?)?"]
     (re-pattern
      (case param
        ;; [^<]* (not .*) before a bracketed value: a line naming several
@@ -112,7 +115,7 @@
        :email-address    (str "^" prefix qs ":\\s+(?:[^<]*<(" addr ")>|[(\"']?(" addr ")[)\"']?)" trailing-punct "?\\s*$")
        :date-or-duration (str "^" prefix qs ":\\s+(\\d{4}-\\d{2}-\\d{2}|\\d+[dwmy](?:\\s+\\d+[dwmy])*)" trailing-punct "?\\s*$")
        :topics           (str "^" prefix qs ":\\s+(" topic-ops-re ")" trailing-punct "?\\s*$")
-       :message-id       (str "^" prefix qs ":\\s+(?:[^<]*<(" mid ")>|.*/(" mid-path ")/?|(" mid-path "))" trailing-punct "?\\s*$")
+       :message-id       (str "^" prefix qs ":\\s+(?:[^<]*<(" mid ")>|.*/(" mid-path ")" url-tail "|(" mid-path "))" trailing-punct "?\\s*$")
        (str "^" prefix qs trailing-punct "?\\s*$")))))
 
 (def ^:private compile-word-patterns

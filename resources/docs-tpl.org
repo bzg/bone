@@ -95,6 +95,27 @@ Urgent.
 Important.
 #+end_example
 
+** Linking reports
+
+These commands name another report by the =Message-Id= of any email in
+its thread:
+
+#+begin_example
+Related-to: <id@host>
+Duplicate-of: <id@host>
+Superseded-by: <id@host>
+#+end_example
+
+=Related-to:= cross-references two reports; =Duplicate-of:= and
+=Superseded-by:= also close the report you reply to. Retract with =Not
+related-to:=, =Not duplicate-of:= or =Not superseded-by:=.
+
+Instead of =<id@host>=, you can write the bare =id@host= or an archive URL
+ending with the message-id, such as
+=https://list.example.org/id@host/= (a trailing =/T/#t= is fine). A link
+with no message-id in it, such as =.../2026-11/msg00183.html=, is
+ignored: copy the =Message-Id= header of the email instead.
+
 ** Searching via the web page
 
 The search box filters with =key:value= tokens: space is AND, =|= is OR

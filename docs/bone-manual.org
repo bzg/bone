@@ -183,6 +183,33 @@ in the HTML index.  =No expiry.= removes it.  To expire reports at
 their deadline, use =:inactive-after :deadline= in the source-level
 expiry rules (see [[#report-expiry][report expiry]]).
 
+** Referring to another report
+
+=Superseded-by:=, =Supersedes:=, =Duplicate-of:= and =Related-to:= (and
+their =Not= forms) name another report by the =Message-Id= of any email
+in its thread.  BONE reads the message-id from the command line
+itself, in one of three forms:
+
+: Related-to: <id@host>
+: Related-to: id@host
+: Related-to: https://list.example.org/id@host/
+
+In a URL, the message-id must be the last path segment; BONE also
+accepts what [[https://public-inbox.org][public-inbox]] appends to it (=/T/=, =/t/=, =#t=, =#u=), so a
+link copied from a thread view works:
+
+: Related-to: https://list.example.org/id@host/T/#t
+
+BONE does not fetch the URL and ignores its host and configuration
+(including =:archive-format-string=): only the message-id counts.  A
+link that carries no message-id names nothing, and BONE ignores the
+line:
+
+: Related-to: https://lists.example.org/archive/html/list/2026-11/msg00183.html
+
+For such an archive (Mailman, Pipermail, MHonArc), copy the =Message-Id=
+header of the email instead.
+
 ** Superseding a report
 
 A report can replace another (newer patch version, better bug report).
@@ -194,8 +221,7 @@ In the new report's thread (reply or opening mail), write:
 
 : Supersedes: <old-message-id@example.com>
 
-A /message-id/ is =<id@host>=, bare =id@host=, or the last path segment
-of an archive URL such as =https://list.orgmode.org/orgmode/id@host/=.
+[[#referring-to-another-report][Referring to another report]] lists the accepted message-id forms.
 
 Both reports must have the same type (bug, patch or request): a
 request cannot supersede a bug.  To reclassify a report, link the two
@@ -239,7 +265,7 @@ for the full rules.
 
 : Duplicate-of: <target-message-id@example.com>
 
-This command takes the same message-id forms and has the same type
+This command takes the same [[#referring-to-another-report][message-id forms]] and has the same type
 constraint as =Superseded-by:=.  BONE closes the duplicate with reason
 =:canceled= and links it to the target; undo with =Not duplicate-of:=.
 
@@ -247,8 +273,8 @@ constraint as =Superseded-by:=.  BONE closes the duplicate with reason
 
 : Related-to: <other-message-id@example.com>
 
-This command links any pair of reports and takes the same message-id
-forms as =Superseded-by:=; several lines post several links.  Undo
+This command links any pair of reports and takes the same [[#referring-to-another-report][message-id
+forms]]; several lines post several links.  Undo
 with =Not related-to:=.
 
 ** Voting on requests
@@ -956,7 +982,7 @@ the first match wins.
 | =:list= / =:alias= / =:to=   | Exactly one: source type and header to match                                                      |
 | =:maintainers=           | Initial maintainers, e.g. =["dev@example.org"]=; the first is lead ([[#managing-roles-and-permissions][Managing roles and permissions]]) |
 | =:list-archive=          | URL of the list archive (shown in HTML reports)                                                   |
-| =:archive-format-string= | Message-id URL template (=%s= replaced), used without =Archived-At= header                            |
+| =:archive-format-string= | URL template linking each exported report to its archived email (see below)                       |
 | =:base-url=              | Base URL serving this source's public directory (absolute RSS autodiscovery links)                |
 | =:website=               | Project website, linked from the source name in page titles and footer                            |
 | =:contribute-url=        | Contribution guide, target of the "Create new" button on the reports page                         |
@@ -970,6 +996,24 @@ the first match wins.
 | =:notifications=         | ={:enabled false}= silences this source's notifications (default: enabled)                          |
 | =:awaiting-delay=        | Duration before flagging "awaiting reply", e.g. ="14d"= (default: 14 days)                          |
 | =:periods=               | Time-windowed overrides ([[#source-periods][Source periods]])                                                          |
+
+=:archive-format-string= builds the link from an exported report to its
+email in the list archive: BONE replaces =%s= with the =Message-Id= of
+the email, without angle brackets.  With
+
+: :archive-format-string "https://list.example.org/%s/"
+
+the report opened by =<87abc@example.org>= links to
+=https://list.example.org/87abc@example.org/=.  This suits archives
+that address emails by message-id, such as public-inbox; for an
+archive that numbers its pages (Mailman, Pipermail), leave the key out
+and BONE falls back on the =Archived-At= header of each email, if any.
+List sources only: BONE publishes no archive link for =:alias= and =:to=
+sources.
+
+This key shapes outgoing links only.  It plays no part in reading
+=Related-to:= and the other commands that name a report, which accept
+any URL ending with a message-id ([[#referring-to-another-report][Referring to another report]]).
 
 ** Canonical display names (=mailmap.edn=)
 

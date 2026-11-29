@@ -58,6 +58,8 @@
             :list                  "bugs.example.org"
             :base-url              "https://bone.example.org/public/public-list/"
             :list-archive          "https://list.example.org"
+            ;; Link from an exported report to its archived email where
+            ;; %s is replaced by the Message-Id (without angle brackets):
             :archive-format-string "https://list.example.org/%s"
             ;;
             ;; Project links surfaced on the exported pages (all
