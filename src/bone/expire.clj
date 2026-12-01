@@ -172,6 +172,5 @@
                           (conj acc rid)))
                       [] to-expire)]
     (when (seq expired-rids)
-      ;; One bump for the whole batch.
-      (tracking/bump-report-updated! conn expired-rids)
+      (tracking/mark-modified! conn)
       (log/info "Expired" (count expired-rids) "report(s)."))))

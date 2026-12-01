@@ -131,21 +131,12 @@
  ;; (b4-style).  Set semantics: duplicates and replays collapse.
  :report/trailers              {:db/valueType   :db.type/string
                                 :db/cardinality :db.cardinality/many}
- :report/updated-at            {:db/valueType :db.type/instant}
- ;; Wall-clock instant the report was first created (ingested), as opposed
- ;; to the originating email's date (`:report/email` -> :email/date-sent),
- ;; which can be back- or future-dated.  Lets the cron notification count
- ;; genuine additions reliably, regardless of the email's Date header.
- :report/created-at            {:db/valueType :db.type/instant}
- ;; Like :report/updated-at but bumped only on *effective* changes to the
- ;; report itself (status, flags, relations, expiry, ...), never on mere
- ;; thread growth (a reply attached as a descendant).  Lets the cron
- ;; notification tell genuine report modifications from contextual noise.
- :report/state-changed-at      {:db/valueType :db.type/instant}
 
- ;; --- Global metadata (export change tracking) ---
+ ;; --- Global metadata ---
  :meta/ident         {:db/valueType :db.type/string
                       :db/unique    :db.unique/identity}
+ ;; Stamped once per digested email and per expiry pass: bb export
+ ;; skips its run when it is not newer than the previous export.
  :meta/last-modified {:db/valueType :db.type/instant}
  ;; When this database was first opened.  bb notify mails no command
  ;; failure whose email predates it: a --fresh replay stays silent.

@@ -17,8 +17,7 @@
                                             patch-closure-effects]]
             [bone.detect :as detect]
             [bone.periods :as periods]
-            [bone.relations :as rel]
-            [bone.tracking :as tracking])
+            [bone.relations :as rel])
   (:import [java.time LocalDate ZoneOffset]
            [java.util Date]))
 
@@ -416,7 +415,6 @@
                               :current    current
                               :vote       vote})]
         (d/transact! conn [tx])
-        (tracking/bump-report-updated! conn report-eid)
         (log/info (cond-> (str "Vote " (case vote :up "+1" :down "-1" "0")
                                " by " from-addr)
                     existing (str " (replaces previous vote)")))))))
@@ -476,7 +474,6 @@
       (when-let [[all-tx new-sets close-reason]
                  (build-word-tx report-eid word-result email-eid from-addr current)]
         (d/transact! conn all-tx)
-        (tracking/bump-report-updated! conn report-eid)
         (log/info (str/join ", " (cond-> (mapv (comp name key) new-sets)
                                    close-reason (conj (str "close-reason:" (name close-reason)))))
                   (str "(by " email-mid ")"))
@@ -799,7 +796,6 @@
                                          :kind      :related-to
                                          :setter    from-addr :email-eid email-eid
                                          :posed-at  posed-at})
-              (tracking/bump-report-updated! conn target-eid)
               (log/info "Related-to:" mid "(by" from-addr ")")))))
     (doseq [mid to-clear]
       (let [target-eid (report-eid-by-mid db mid)]
@@ -809,7 +805,6 @@
           (record-target-failures! failure-ctx "Not related-to" mid nil nil report-eid)
           (when (rel/retract-pair! conn report-eid :related-to
                                    target-eid email-eid)
-            (tracking/bump-report-updated! conn target-eid)
             (log/info "Not related-to:" mid "(by" from-addr ")")))))))
 
 (defn- active-pair?
@@ -971,23 +966,17 @@
    email-eid from-addr posed-at source-type]
   (when (rel/active-inverse-relation (d/db conn) pose-from pose-to kind)
     (rel/retract-pair! conn pose-to kind pose-from email-eid)
-    (reopen-report! conn pose-to)
-    (tracking/bump-report-updated! conn pose-to))
+    (reopen-report! conn pose-to))
   (doseq [k     closure-kinds
-          :let  [stale (->> (rel/active-targets (d/db conn) pose-from k)
-                            (remove #(and (= k kind) (= % pose-to))))]
-          :when (seq stale)]
-    (rel/retract-by-from! conn pose-from k email-eid)
-    (doseq [prev stale]
-      (tracking/bump-report-updated! conn prev)))
+          :when (some #(not (and (= k kind) (= % pose-to)))
+                      (rel/active-targets (d/db conn) pose-from k))]
+    (rel/retract-by-from! conn pose-from k email-eid))
   (d/transact! conn (close-with-reason-tx pose-from email-eid from-addr propagate))
   (let [opts {:from-eid pose-from :to-eid pose-to
               :setter from-addr :email-eid email-eid
               :posed-at posed-at}]
     (rel/pose-if-absent! conn (assoc opts :kind kind :value target-mid))
     (rel/pose-if-absent! conn (assoc opts :kind :related-to)))
-  (tracking/bump-report-updated! conn pose-from)
-  (tracking/bump-report-updated! conn pose-to)
   (when (= :patch source-type)
     (rel/propagate-patch-closure!
      conn pose-from email-eid
@@ -1007,9 +996,7 @@
                                  :current-as-to   [unset-target-eid report-eid])]
     (rel/retract-pair! conn closed-eid kind other-eid email-eid)
     (rel/retract-pair! conn closed-eid :related-to other-eid email-eid)
-    (reopen-report! conn closed-eid)
-    (tracking/bump-report-updated! conn closed-eid)
-    (tracking/bump-report-updated! conn other-eid)))
+    (reopen-report! conn closed-eid)))
 
 (defn- line-state
   "The report's current values for the line commands, relation setters
@@ -1079,12 +1066,7 @@
           (apply-closure-set-row! conn row email-eid from-addr posed-at source-type))
         (doseq [row clear-rows]
           (apply-closure-clear-row! conn report-eid row email-eid))
-        ;; No per-target bump here: apply-closure-set-row! and
-        ;; apply-closure-clear-row! already bump both parties of the rows
-        ;; they transact, and bumping invalid rows' targets (nothing
-        ;; transacted) would trigger spurious incremental re-exports.
         (when did-work?
-          (tracking/bump-report-updated! conn report-eid)
           (log/info "Commands:"
                     (describe-lines resolved)
                     (str "(by " from-addr ")")))
@@ -1121,7 +1103,6 @@
         (rel/retract-pair! conn rev :related-to report-eid email-eid))
       (let [reopened (into bugs revisions)]
         (when (seq reopened)
-          (tracking/bump-report-updated! conn reopened)
           (log/info "Reopened with the patch:" (count bugs) "resolved report(s),"
                     (count revisions) "superseded revision(s)"))
         reopened))))
@@ -1166,9 +1147,7 @@
                 :when (seq targets)]
           (rel/retract-by-from! conn report-eid kind email-eid)
           (doseq [target targets]
-            (rel/retract-pair! conn report-eid :related-to target email-eid)
-            (tracking/bump-report-updated! conn target)))
-        (tracking/bump-report-updated! conn report-eid)
+            (rel/retract-pair! conn report-eid :related-to target email-eid)))
         (log/info (str "Commands: not closed (by " from-addr ")"))))))
 
 (defn- word-scope-permits?

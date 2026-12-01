@@ -7,7 +7,6 @@
   (:require [clojure.string :as str]
             [datalevin.core :as d]
             [bone.relations :as rel]
-            [bone.tracking :as tracking]
             [taoensso.timbre :as log])
   (:import [java.util Date]))
 
@@ -112,18 +111,13 @@
     (d/transact! conn [[:db/add series-eid :series/patches report-eid]
                        {:db/id report-eid :report/series series-eid}])
     ;; Cross-link siblings via :related-to (idempotent via :rel/id).
-    ;; Siblings that gain a link must re-export -- contextual change
-    ;; (a new patch joined the series), not a state change.
     (let [opts {:from-eid  report-eid
                 :kind      :related-to
                 :setter    (:email/author-address email)
                 :email-eid (:db/id email)
-                :posed-at  (or (:email/date-sent email) (Date.))}
-          linked (filterv (fn [sibling-eid]
-                            (rel/pose-if-absent! conn (assoc opts :to-eid sibling-eid)))
-                          existing)]
-      (when (seq linked)
-        (tracking/bump-report-updated! conn linked false)))))
+                :posed-at  (or (:email/date-sent email) (Date.))}]
+      (doseq [sibling-eid existing]
+        (rel/pose-if-absent! conn (assoc opts :to-eid sibling-eid))))))
 
 (defn set-cover-letter! [conn series-eid email-eid]
   (d/transact! conn [{:db/id series-eid :series/cover-letter email-eid}]))

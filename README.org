@@ -49,8 +49,8 @@ bb build-jar                # produces target/bone.jar + bin/bone wrapper
 bin/bone --watch
 
 # 3. Export reports to public/
-bb export                   # incremental (skips if nothing changed)
-bb export --force           # full rebuild, ignore timestamps
+bb export                   # export everything (skips if nothing changed)
+bb export --force           # export even if nothing changed
 
 # 4. Send notification emails
 bb notify --dry-run         # preview without sending

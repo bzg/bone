@@ -23,11 +23,11 @@
 ;;   public/<source-name>/patches/<mid-hash>/<file>
 ;;
 ;; Usage:
-;;   bb export               -- incremental export (skip if nothing changed)
+;;   bb export               -- export everything (skip if nothing changed)
 ;;   bb export all           -- the same, spelled out
 ;;   bb export root          -- regenerate public/index.html (source listing)
 ;;   bb export --index-only  -- same as "root"
-;;   bb export --force       -- force full export, ignore timestamps
+;;   bb export --force       -- export even if nothing changed
 ;;   bb export -n src        -- export only source "src"
 ;;   bb export -p 2          -- only priority >= 2
 ;;   bb export -s 3          -- only status >= 3
@@ -63,9 +63,7 @@
                               dedupe-vevents dedupe-vtimezones build-vcalendar]]
             [bone.common-bb :refer [load-datalevin-pod! all-reports dq dpull
                                     fetch-attachment-data
-                                    get-last-modified changed-source-types-since
-                                    new-source-types-since
-                                    state-changed-source-types-since]]
+                                    get-last-modified]]
             [bone.html-bb :refer [set-theme! head-hiccup footer-css theme-toggle-css bone-footer
                                   wrap-js spit-html theme-toggle-js nav-bar
                                   feed-url]]
@@ -82,19 +80,19 @@
 
 (defn- get-last-export
   "Read the last export timestamp from data/.last-export, or nil.
-  A corrupt file forces a full export on the next run -- log so the
+  A corrupt file means the next run cannot be skipped -- log so the
   operator knows why."
   []
   (let [f (io/file last-export-file)]
     (when (.exists f)
       (try (java.util.Date. ^long (parse-long (str/trim (slurp f))))
            (catch Exception e
-             (log/warn "Could not parse" last-export-file "-- forcing full export."
+             (log/warn "Could not parse" last-export-file "-- exporting."
                        (.getMessage e))
              nil)))))
 
 (defn- clear-last-export!
-  "Delete data/.last-export so the next run is a full re-export."
+  "Delete data/.last-export so the next run is not skipped."
   []
   (let [f (io/file last-export-file)]
     (when (.exists f) (.delete f))))
@@ -104,80 +102,6 @@
   [^java.util.Date ts]
   (io/make-parents last-export-file)
   (spit last-export-file (str (.getTime ts))))
-
-;; ---------------------------------------------------------------------------
-;; Shell regeneration triggers
-;; ---------------------------------------------------------------------------
-;; index.html and docs.html are data-independent shells: index.html fetches
-;; reports from all-open.json at runtime, and docs.html is built from the
-;; template + config + maintainers.  On an incremental, data-only run they
-;; are NOT rewritten (so they stay byte-stable and the cron stays quiet).
-;; They ARE rebuilt when their inputs change, detected below.
-
-;; Files whose content shapes the HTML shells.  When any is newer than the
-;; last export, the shells are rebuilt even on an incremental run --
-;; otherwise a code/template/asset change would not propagate until the
-;; next full (`--force`) export.
-(def ^:private shell-asset-files
-  ["resources/bone-index.js"
-   "resources/bone-search.js"
-   "resources/bone-stats.js"
-   "resources/bone-theme.js"
-   "resources/bone-data.css"
-   "resources/docs-tpl.org"
-   "resources/data.org"
-   "scripts/bone-index.clj"
-   "scripts/bone-docs.clj"
-   "scripts/bone-stats.clj"
-   "scripts/bone/html_bb.clj"])
-
-(defn- shell-assets-changed?
-  "True when any shell-asset file is newer than `last-export`."
-  [^java.util.Date last-export]
-  (boolean
-   (when last-export
-     (let [le (.getTime last-export)]
-       (some (fn [p]
-               (let [f (io/file p)]
-                 (and (.exists f) (> (.lastModified f) le))))
-             shell-asset-files)))))
-
-(defn- preserve-shell!
-  "When `regen?` is false, copy a previously-exported top-level file from
-  `final-dir` into `staging` so it survives the atomic swap.  Staging is
-  built fresh and the subdir seed does not cover top-level files, so a
-  shell we choose not to regenerate would otherwise be lost."
-  [regen? final-dir staging filename]
-  (when-not regen?
-    (let [src (io/file final-dir filename)]
-      (when (.exists src)
-        (let [dst (io/file staging filename)]
-          (io/make-parents dst)
-          (io/copy src dst))))))
-
-(defn- fmt-type-counts
-  "Format a {report-type count} map as \"bug×3 patch×1\", sorted by type."
-  [type-counts]
-  (str/join " " (map (fn [[t c]] (str (name t) "×" c))
-                     (sort-by (comp name key) type-counts))))
-
-(defn- fmt-change-summary
-  "Format a source's change counts for the cron line, telling genuine
-  additions from effective modifications: \"new: patch×1; updated: bug×2\".
-  `new-counts` are newly created reports; `state-counts` are reports whose
-  own state changed (the new ones are subtracted out so each report is
-  listed once).  Returns nil when nothing new or modified -- the caller
-  then prints the bare source name (re-export was triggered by thread
-  growth alone)."
-  [new-counts state-counts]
-  (let [updated (reduce-kv (fn [m t c]
-                             (let [u (- c (get new-counts t 0))]
-                               (cond-> m (pos? u) (assoc t u))))
-                           {} (or state-counts {}))
-        parts   (cond-> []
-                  (seq new-counts) (conj (str "new: " (fmt-type-counts new-counts)))
-                  (seq updated)    (conj (str "updated: " (fmt-type-counts updated))))]
-    (when (seq parts) (str/join "; " parts))))
 
 ;; ---------------------------------------------------------------------------
 ;; Atomic export via staging directory
@@ -203,27 +127,39 @@
                                 (into-array java.nio.file.CopyOption
                                             [java.nio.file.StandardCopyOption/REPLACE_EXISTING])))))
 
-(defn- copy-dir!
-  "Recursively copy `src` into `dst`, creating `dst` if needed.
-  Used to seed staging subdirectories with the previous export so an
-  incremental run does not lose files it chooses not to rewrite (see
-  the call site).  Copies file attributes so a seeded file the run
-  keeps retains its mtime -- the web server derives ETag/Last-Modified
-  from it, and conditional GETs would otherwise re-download unchanged
-  files.  Relies on `file-seq`'s pre-order traversal so each
-  directory is created before its children are copied."
-  [^java.io.File src ^java.io.File dst]
-  (when (.exists src)
-    (let [src-path (.toPath src)
-          dst-path (.toPath dst)
-          opts     (into-array java.nio.file.CopyOption
-                               [java.nio.file.StandardCopyOption/REPLACE_EXISTING
-                                java.nio.file.StandardCopyOption/COPY_ATTRIBUTES])]
-      (doseq [^java.io.File f (file-seq src)
-              :let            [target (.resolve dst-path (.relativize src-path (.toPath f)))]]
-        (if (.isDirectory f)
-          (.mkdirs (.toFile target))
-          (java.nio.file.Files/copy (.toPath f) target opts))))))
+(defn- same-content?
+  "True when both files hold the same bytes."
+  [^java.io.File a ^java.io.File b]
+  (and (= (.length a) (.length b))
+       (java.util.Arrays/equals (java.nio.file.Files/readAllBytes (.toPath a))
+                                (java.nio.file.Files/readAllBytes (.toPath b)))))
+
+(defn- keep-unchanged-mtimes!
+  "Give every file of `staging-dir` that is byte-identical to the one
+  `target-dir` already publishes the mtime of that file: the web
+  server derives ETag/Last-Modified from it, so clients do not
+  download again what did not change.  Every export writes every
+  file; this is the only thing relating a run to the previous one.
+  Returns the relative paths that are new, changed or gone."
+  [staging-dir target-dir]
+  (let [rel-files (fn [dir]
+                    (let [root (.toPath (io/file dir))]
+                      (into #{}
+                            (comp (filter #(.isFile ^java.io.File %))
+                                  (map #(str (.relativize root (.toPath ^java.io.File %)))))
+                            (file-seq (io/file dir)))))
+        staged    (rel-files staging-dir)
+        published (rel-files target-dir)
+        same      (into #{}
+                        (filter #(same-content? (io/file staging-dir %)
+                                                (io/file target-dir %)))
+                        (filter published staged))]
+    (doseq [path same]
+      (.setLastModified (io/file staging-dir path)
+                        (.lastModified (io/file target-dir path))))
+    (into (sorted-set)
+          (remove same)
+          (into staged published))))
 
 (defn- clean-stale-old-dirs!
   "Remove any leftover `<target>.old-*` directories from a previous
@@ -856,16 +792,6 @@
   [reports]
   (remove :report/closed reports))
 
-(defn- updated-since?
-  "True when a report changed after `since`, so its per-mid files
-  (patches/, text/, events/) must be (re)written.  A report without
-  :report/updated-at is treated as changed -- we never skip a write we
-  are unsure about."
-  [report ^java.util.Date since]
-  (if-let [^java.util.Date updated (:report/updated-at report)]
-    (.after updated since)
-    true))
-
 ;; ---------------------------------------------------------------------------
 ;; Per-type helpers
 ;; ---------------------------------------------------------------------------
@@ -880,28 +806,8 @@
 ;; Per-source export functions
 ;; ---------------------------------------------------------------------------
 
-(defn- json-unchanged?
-  "True when `file` already holds the JSON we are about to write.
-  Incremental staging is seeded from the previous export with mtimes
-  preserved, so leaving an identical file untouched keeps its mtime
-  and thus the ETag/Last-Modified the web server derives from it.
-  When `envelope` carries the per-run :generated stamp, compare the
-  parsed data without it: skipped runs already leave the stamp stale,
-  so it effectively tracks the last time the data changed."
-  [file json-str envelope]
-  (let [f (io/file file)]
-    (and (.exists f)
-         (let [prev (slurp f)]
-           (if (contains? envelope :generated)
-             (try (= (dissoc (json/parse-string prev true) :generated)
-                     (dissoc (json/parse-string json-str true) :generated))
-                  (catch Exception _ false))
-             (= prev json-str))))))
-
 (defn dump-json!
-  "Dump reports as JSON for a single source.
-  Leaves a file whose content did not change untouched (see
-  `json-unchanged?`)."
+  "Dump reports as JSON for a single source."
   ([reports out-dir source-name source-map maintainers-map]
    (dump-json! reports out-dir source-name source-map maintainers-map "all.json" nil))
   ([reports out-dir source-name source-map maintainers-map basename extra-meta]
@@ -911,13 +817,10 @@
                           :reports     data}
                          (source-metadata source-name source-map)
                          extra-meta)
-         filename (str out-dir "/" basename)
-         json-str (json/generate-string envelope {:pretty true})]
-     (if (json-unchanged? filename json-str envelope)
-       (log/info "Unchanged" filename)
-       (do (spit filename json-str)
-           (when (seq data)
-             (log/info "Wrote" (count data) "reports to" filename)))))))
+         filename (str out-dir "/" basename)]
+     (spit filename (json/generate-string envelope {:pretty true}))
+     (when (seq data)
+       (log/info "Wrote" (count data) "reports to" filename)))))
 
 (def ^:private rfc822-formatter
   ;; DateTimeFormatter is immutable and thread-safe.  Pattern matches
@@ -1030,23 +933,6 @@
                       (conj acc (assoc rep :series-summary summary)))))))
             [] report-maps)))
 
-(defn- delete-stale-file!
-  "Delete a previously-seeded export file.  Incremental staging dirs are
-  seeded from the previous export; a file whose data slice became empty
-  is no longer rewritten and must be deleted, or the atomic swap would
-  keep publishing its old content forever."
-  [dir basename]
-  (let [f (io/file dir basename)]
-    (when (.exists f)
-      (io/delete-file f true)
-      (log/info "Deleted stale" basename))))
-
-(defn- delete-stale-typed!
-  "delete-stale-file! for `stem` across all per-type export formats."
-  [dir stem]
-  (doseq [ext [".json" ".xml" ".org"]]
-    (delete-stale-file! dir (str stem ext))))
-
 (defn dump-rss!
   "Dump reports as RSS 2.0 for a single source.
   Only includes open reports, capped at rss-limit (50).
@@ -1065,21 +951,19 @@
          cfg      (get source-map source-name)
          list-url (or (:list-archive cfg) (:base-url cfg) (:website cfg) "")
          filename (str out-dir "/" basename)]
-     (if (seq data)
-       (do (spit filename
-                 (str "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                      "<rss version=\"2.0\">\n"
-                      "  <channel>\n"
-                      "    <title>BONE " (xml-escape source-name) " " (xml-escape feed-label) "</title>\n"
-                      "    <link>" (xml-escape list-url) "</link>\n"
-                      "    <description>Reports from BONE, the Backlog Of Notable Emails</description>\n"
-                      items "\n"
-                      "  </channel>\n"
-                      "</rss>\n"))
-           (log/info "Wrote" (count data) "reports to" filename))
-       ;; No open reports left: drop the seeded feed instead of letting
-       ;; it keep announcing reports closed since the last export.
-       (delete-stale-file! out-dir basename)))))
+     ;; No open report: no feed.
+     (when (seq data)
+       (spit filename
+             (str "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                  "<rss version=\"2.0\">\n"
+                  "  <channel>\n"
+                  "    <title>BONE " (xml-escape source-name) " " (xml-escape feed-label) "</title>\n"
+                  "    <link>" (xml-escape list-url) "</link>\n"
+                  "    <description>Reports from BONE, the Backlog Of Notable Emails</description>\n"
+                  items "\n"
+                  "  </channel>\n"
+                  "</rss>\n"))
+       (log/info "Wrote" (count data) "reports to" filename)))))
 
 (defn- format-org-inactive-ts
   "Format a java.util.Date as an Org inactive timestamp like
@@ -1181,14 +1065,13 @@
   ([reports out-dir source-name source-map maintainers-map basename title-label]
    (let [data     (map-reports reports source-map maintainers-map)
          filename (str out-dir "/" basename)]
-     (if (seq data)
+     (when (seq data)
        (let [entries (str/join "\n" (map report->org-entry data))]
          (spit filename
                (str "#+TITLE: BONE " source-name " " title-label "\n"
                     "#+DATE: " (java.time.LocalDate/now) "\n\n"
                     entries))
-         (log/info "Wrote" (count data) "reports to" filename))
-       (delete-stale-file! out-dir basename)))))
+         (log/info "Wrote" (count data) "reports to" filename))))))
 
 (defn dump-votes!
   "Export votes.json for a single source.
@@ -1212,22 +1095,18 @@
                         acc)))
                   {}
                   reports)]
-    (if (seq entries)
+    (when (seq entries)
       (let [filename (str out-dir "/votes.json")]
         (spit filename (json/generate-string entries {:pretty true}))
-        (log/info "Wrote" (count entries) "report(s) with votes to" filename))
-      (delete-stale-file! out-dir "votes.json"))))
+        (log/info "Wrote" (count entries) "report(s) with votes to" filename)))))
 
 (defn dump-patches!
   "Export patch files for a single source.
   Patch text is not in the default pull pattern, so it is fetched on
-  demand here -- only for the reports actually written.  With `:since`,
-  only reports updated after it are (re)written; the rest survive in
-  staging via the seeded patches/ directory."
-  [reports patches-dir & {:keys [since]}]
+  demand here -- only for the reports actually written."
+  [reports patches-dir]
   (let [db    (ctx-db)
-        reps  (cond->> (filter #(seq (:report/patches %)) reports)
-                since (filter #(updated-since? % since)))
+        reps  (filter #(seq (:report/patches %)) reports)
         total (reduce (fn [n report]
                         (let [h       (mid-hash (:report/message-id report))
                               dir     (io/file patches-dir h)
@@ -1259,12 +1138,9 @@
           reports)))
 
 (defn dump-text!
-  "Export text attachments (text/plain, text/x-log) to text/<mid-hash>/.
-  With `:since`, only reports updated after it are (re)written; the
-  rest survive in staging via the seeded text/ directory."
-  [reports text-dir & {:keys [since]}]
-  (let [txt-reports (cond->> (filter :report/has-text-attachments reports)
-                      since (filter #(updated-since? % since)))
+  "Export text attachments (text/plain, text/x-log) to text/<mid-hash>/."
+  [reports text-dir]
+  (let [txt-reports (filter :report/has-text-attachments reports)
         att-cache   (batch-fetch-attachments txt-reports)
         total       (reduce (fn [n report]
                               (let [txt-atts (published-text-attachments
@@ -1292,12 +1168,9 @@
   (filter #(and (= :announcement (:report/type %)) (:report/has-ics %)) reports))
 
 (defn dump-events!
-  "Export individual .ics files to events/<mid-hash>/ for announcements with ICS.
-  With `:since`, only reports updated after it are (re)written; the
-  rest survive in staging via the seeded events/ directory."
-  [reports events-dir & {:keys [since]}]
-  (let [ics-reports (cond->> (ics-announcements reports)
-                      since (filter #(updated-since? % since)))
+  "Export individual .ics files to events/<mid-hash>/ for announcements with ICS."
+  [reports events-dir]
+  (let [ics-reports (ics-announcements reports)
         att-cache   (batch-fetch-attachments ics-reports)
         total       (reduce (fn [n report]
                               (let [files (event-ics-files
@@ -1344,14 +1217,13 @@
                         events)
         write!    (fn [basename cal-name recs]
                     (let [vevents (dedupe-vevents (mapcat :vevents recs))]
-                      (if-let [doc (build-vcalendar
-                                    (str source-name " " cal-name)
-                                    vevents
-                                    (dedupe-vtimezones (mapcat :vtimezones recs)))]
+                      (when-let [doc (build-vcalendar
+                                      (str source-name " " cal-name)
+                                      vevents
+                                      (dedupe-vtimezones (mapcat :vtimezones recs)))]
                         (let [filename (str events-dir "/" basename)]
                           (spit filename doc)
-                          (log/info "Wrote" (count vevents) "VEVENT(s) to" filename))
-                        (delete-stale-file! events-dir basename))))]
+                          (log/info "Wrote" (count vevents) "VEVENT(s) to" filename)))))]
     (write! "announcements.ics"        "events"          tagged)
     (write! "announcements-open.ics"   "events (open)"   (remove :closed? tagged))
     (write! "announcements-closed.ics" "events (closed)" (filter :closed? tagged))))
@@ -1425,20 +1297,17 @@
                (str basename ".org") label)))
 
 (defn- dump-slice!
-  "dump-typed-formats! for the `reports` slice of scope, or -- when the
-  slice is empty -- delete the files a previous export left for it."
-  [{:keys [reports-dir] :as scope} reports fmts basename label]
-  (if (seq reports)
-    (dump-typed-formats! (assoc scope :reports reports) fmts basename label)
-    (delete-stale-typed! reports-dir basename)))
+  "dump-typed-formats! for the `reports` slice of scope; an empty
+  slice gets no file."
+  [scope reports fmts basename label]
+  (when (seq reports)
+    (dump-typed-formats! (assoc scope :reports reports) fmts basename label)))
 
 (defn- dump-per-type!
   "Export per-type JSON, Org, and RSS files for all report types
-  present.  When `changed-types` is non-nil, only re-export files for
-  those types."
-  [{:keys [reports] :as scope} fmts & {:keys [changed-types]}]
+  present."
+  [{:keys [reports] :as scope} fmts]
   (doseq [rtype report-types
-          :when (or (nil? changed-types) (changed-types rtype))
           :let  [plural (type->plural rtype)]]
     (dump-slice! scope (filter-reports reports {:type rtype}) fmts plural plural)))
 
@@ -1458,12 +1327,8 @@
   all-closed.json is lazy-loaded when user deactivates the Open filter.
   meta.json is the per-source manifest: summary counts, report and
   stats file lists, maintainers.
-  Produces per-type -open and -closed files in all enabled formats.
-  When `changed-types` is non-nil, only re-export per-type files for
-  those types (aggregate all-open/all-closed and meta.json are always
-  regenerated)."
-  [{:keys [reports reports-dir source-name source-map] :as scope}
-   fmts & {:keys [changed-types]}]
+  Produces per-type -open and -closed files in all enabled formats."
+  [{:keys [reports reports-dir source-name source-map] :as scope} fmts]
   (let [open        (vec (open-reports reports))
         closed      (vec (filter :report/closed reports))
         counts      {:total        (count reports)
@@ -1520,14 +1385,14 @@
     (when-let [cfg-edn (reproducible-config-str (ctx-config) source-name)]
       (spit (str reports-dir "/config.edn") cfg-edn)
       (log/info "Wrote config.edn"))
-    ;; all-open.json carries :generated so the (now data-independent)
-    ;; index.html shell can show a freshness timestamp client-side.
+    ;; No timestamp in all-open.json (index.html reads it from
+    ;; meta.json): the file index.html loads first stays byte-stable
+    ;; while the open reports do not change.
     (dump-typed-formats! (assoc scope :reports open) fmts "all-open" "open reports"
-                         :json-always? true :counts (assoc counts :generated generated))
+                         :json-always? true :counts counts)
     (dump-typed-formats! (assoc scope :reports closed) fmts "all-closed" "closed reports"
                          :json-always? true :counts counts)
     (doseq [rtype report-types
-            :when (or (nil? changed-types) (changed-types rtype))
             :let  [plural (type->plural rtype)]]
       (dump-slice! scope (filter-reports open {:type rtype}) fmts
                    (str plural "-open") (str plural " (open)"))
@@ -1608,18 +1473,21 @@
                        [:th.num "Total"] [:th.num "Feeds"]]]
               [:tbody (map root-index-row rows)]]
              (bone-footer {:feeds false})
-             [:script (h/raw (wrap-js theme-toggle-js))]]]]))]
-    (spit-html "public/index.html" page)
-    (log/info "Wrote public/index.html with" (count rows) "source(s)")))
+             [:script (h/raw (wrap-js theme-toggle-js))]]]]))
+        ;; Written beside public/<slug>/, outside any staging dir: leave
+        ;; an unchanged index (and its mtime) alone.
+        tmp   (io/file "public/.index.html.tmp")
+        index (io/file "public/index.html")]
+    (spit-html (str tmp) page)
+    (if (and (.exists index) (same-content? tmp index))
+      (io/delete-file tmp)
+      (do (move-dir! tmp index)
+          (log/info "Wrote public/index.html with" (count rows) "source(s)")))))
 
 (defn export-source!
   "Export a single source: the formats :export-formats enables for it,
-  plus all-open.json and all-closed.json (used by index.html) always.
-  `changed-types` (optional map {report-type count}, used as a set-like
-  predicate) limits per-type file regeneration to those types during
-  incremental export; aggregate files are always rebuilt."
-  [reports base-dir source-name source-map maintainers-map cli-extra
-   & {:keys [changed-types since regen-shell? regen-docs?]}]
+  plus all-open.json and all-closed.json (used by index.html) always."
+  [reports base-dir source-name source-map maintainers-map cli-extra]
   (let [reports-dir (str base-dir "/reports")
         patches-dir (str base-dir "/patches")
         events-dir  (str base-dir "/events")
@@ -1636,20 +1504,17 @@
     (when (ef "json") (dump-votes! reports reports-dir))
     (when (ef "rss")  (dump-rss!  reports reports-dir source-name source-map maintainers-map))
     (when (ef "org")  (dump-org!  reports reports-dir source-name source-map maintainers-map))
-    (dump-per-type! scope ef :changed-types changed-types)
-    (dump-open-closed! scope ef :changed-types changed-types)
-    (dump-patches! reports patches-dir :since since)
-    (dump-text! reports text-dir :since since)
-    (dump-events! reports events-dir :since since)
+    (dump-per-type! scope ef)
+    (dump-open-closed! scope ef)
+    (dump-patches! reports patches-dir)
+    (dump-text! reports text-dir)
+    (dump-events! reports events-dir)
     (dump-events-filtered! scope ef)
     (dump-events-ics! reports events-dir source-name)
-    ;; stats.json is a data file (always refreshed); data.html, like
-    ;; index.html/docs.html, is a data-independent shell skipped on
-    ;; data-only runs (the orchestrator preserves it across the swap).
     (dump-stats! base-dir reports-dir source-name "json" cli-extra)
-    (when regen-docs?  (dump-docs! base-dir source-name cli-extra))
-    (when regen-shell? (dump-html! base-dir reports-dir cli-extra))
-    (when regen-shell? (dump-stats! base-dir reports-dir source-name "html" cli-extra))))
+    (dump-docs! base-dir source-name cli-extra)
+    (dump-html! base-dir reports-dir cli-extra)
+    (dump-stats! base-dir reports-dir source-name "html" cli-extra)))
 
 ;; ---------------------------------------------------------------------------
 ;; Main
@@ -1679,281 +1544,158 @@
     (log/error "Available:" (str/join ", " (keys source-map)))
     (System/exit 1)))
 
-(defn- export-plan
-  "Relate this run to the previous export: whether it is incremental,
-  what forces a full re-export, and whether it can be skipped.  Reads
-  the clock, the watermark files and the DB; writes nothing."
-  [{:keys [format force-all? min-priority min-status topics-filter closed-retention]}
-   config db run-started]
-  (let [last-modified   (get-last-modified db)
-        last-export     (get-last-export)
-        config-path     (or (System/getenv "BONE_CONFIG") "config.edn")
-        config-mtime    (let [f (io/file config-path)]
-                          (when (.exists f) (.lastModified f)))
-        config-changed? (and last-export config-mtime
-                             (> ^long config-mtime
-                                (.getTime ^java.util.Date last-export)))
-        ;; A changed shell asset (template/JS) forces a full re-export so
-        ;; the new shells are rebuilt -- even with no report activity, which
-        ;; would otherwise skip the run and leave the old HTML in place.
-        shell-changed?  (shell-assets-changed? last-export)
-        ;; --closed-retention, :awaiting-delay and per-period
-        ;; :maintainers (who is a maintainer today) depend on the clock,
-        ;; not on DB transactions: reports cross those thresholds with
-        ;; no tx to re-trigger their export.  When one is configured,
-        ;; force one full run per UTC day so the incremental output
-        ;; can't diverge from --force for long.
-        day-crossed?    (boolean
-                         (and last-export
-                              (or closed-retention
-                                  (:awaiting-delay config)
-                                  (some :awaiting-delay (:sources config))
-                                  (some #(some :maintainers (:periods %))
-                                        (:sources config)))
-                              (not= (format-date-iso last-export)
-                                    (format-date-iso run-started))))
-        ;; -p/-s/--topics-filter publish a partial dashboard: never
-        ;; incremental, and the next run must be a full one.
-        filtered?       (boolean (and (not= format "root")
-                                      (or min-priority min-status topics-filter)))
-        incremental?    (and (not force-all?)
-                             (not filtered?)
-                             (not config-changed?)
-                             (not shell-changed?)
-                             (not day-crossed?)
-                             (= format "all")
-                             last-export last-modified)
-        skip?           (and incremental?
-                             (<= (.getTime ^java.util.Date last-modified)
-                                 (.getTime ^java.util.Date last-export)))]
-    {:last-export     last-export
-     :config-changed? config-changed?
-     :shell-changed?  shell-changed?
-     :day-crossed?    day-crossed?
-     :filtered?       filtered?
-     :incremental?    (boolean incremental?)
-     :skip?           (boolean skip?)}))
+(defn- up-to-date?
+  "True when the last full export already published the current
+  state.  The database (:meta/last-modified) and config.edn are not
+  newer than it, and it ran today (UTC): awaiting flags,
+  --closed-retention and the current maintainers of :periods depend
+  on the date, not on a transaction."
+  [db ^java.util.Date run-started]
+  (let [^java.util.Date last-export   (get-last-export)
+        ^java.util.Date last-modified (get-last-modified db)
+        config-file (io/file (or (System/getenv "BONE_CONFIG") "config.edn"))]
+    (boolean
+     (and last-export last-modified
+          (not (.after last-modified last-export))
+          (<= (.lastModified config-file) (.getTime last-export))
+          (= (format-date-iso last-export) (format-date-iso run-started))))))
 
 (defn- publish-source!
-  "Export one source into a staging dir, then swap it into public/<slug>.
-  Returns true when something was published, false when the source has
-  no reports and no previous export."
+  "Export one source into a fresh staging dir, then swap it into
+  public/<slug>.  Returns nil when the source has no reports and no
+  previous export, else the relative paths of the files that are new,
+  changed or gone (see `keep-unchanged-mtimes!`)."
   [{:keys [source-map maintainers-map all-reps cli-tf drop-cutoff cli-extra
-           changed-st incremental? last-export min-priority min-status]}
+           min-priority min-status]}
    src-name]
-  (let [reports     (filter-reports all-reps {:source       src-name
-                                              :min-priority min-priority
-                                              :min-status   min-status})
-        rt          (get-in source-map [src-name :report-types])
-        reports     (if rt (filter #(contains? rt (:report/type %)) reports) reports)
-        reports     (if drop-cutoff (drop-old-closed reports drop-cutoff) reports)
-        reports     (filter-by-topics reports cli-tf)
-        slug        (slugify src-name)
-        staging     (str "public/.staging-" slug)
-        final-dir   (str "public/" slug)
-        exported-before? (.exists (io/file final-dir))
-        src-changed (get changed-st src-name)
-        ;; HTML shells: a full run (incremental? false, which also covers
-        ;; config/asset changes) rebuilds both.  On an incremental run we
-        ;; rebuild only when the file is missing; otherwise the shells
-        ;; stay byte-stable.
-        ;; regen-shell? also governs data.html (dump-stats! "html"), so
-        ;; check both.
-        regen-shell? (or (not incremental?)
-                         (not (.exists (io/file final-dir "index.html")))
-                         (not (.exists (io/file final-dir "data.html"))))
-        regen-docs?  (or (not incremental?)
-                         (not (.exists (io/file final-dir "docs.html"))))]
-    (if (and (empty? reports) (not exported-before?))
-      (do
-        (log/info "No reports for source" (str "'" src-name "'")
-                  "and no previous export, skipping.")
-        false)
+  (let [reports   (filter-reports all-reps {:source       src-name
+                                            :min-priority min-priority
+                                            :min-status   min-status})
+        rt        (get-in source-map [src-name :report-types])
+        reports   (if rt (filter #(contains? rt (:report/type %)) reports) reports)
+        reports   (if drop-cutoff (drop-old-closed reports drop-cutoff) reports)
+        reports   (filter-by-topics reports cli-tf)
+        slug      (slugify src-name)
+        staging   (str "public/.staging-" slug)
+        final-dir (str "public/" slug)]
+    (if (and (empty? reports) (not (.exists (io/file final-dir))))
+      (log/info "No reports for source" (str "'" src-name "'")
+                "and no previous export, skipping.")
       (do
         (log/info (str "[" src-name "] " (count reports) " report(s)"
-                       " (" (count (open-reports reports)) " open)"
-                       (if incremental? " (incremental)" "")))
+                       " (" (count (open-reports reports)) " open)"))
         (try
           (delete-dir! (io/file staging))
-          ;; An incremental run seeds the staging dir with the subdirs it
-          ;; does not rewrite; a full run starts from an empty staging so
-          ;; stale files are purged.
-          (when incremental?
-            (doseq [sub ["reports" "patches" "text" "events"]]
-              (copy-dir! (io/file final-dir sub) (io/file staging sub))))
-          ;; Preserve the previous HTML shells when not regenerating them:
-          ;; they are top-level files not covered by the subdir seed above,
-          ;; and would vanish in the atomic swap.
-          (preserve-shell! regen-shell? final-dir staging "index.html")
-          (preserve-shell! regen-shell? final-dir staging "data.html")
-          (preserve-shell! regen-docs?  final-dir staging "docs.html")
           (export-source! reports staging src-name
-                          source-map maintainers-map cli-extra
-                          :changed-types src-changed
-                          :since (when incremental? last-export)
-                          :regen-shell? regen-shell?
-                          :regen-docs? regen-docs?)
-          (atomic-swap-dir! staging final-dir)
+                          source-map maintainers-map cli-extra)
+          (let [changed (keep-unchanged-mtimes! staging final-dir)]
+            (atomic-swap-dir! staging final-dir)
+            changed)
           (catch Exception e
             (log/error e "Export failed for" src-name "-- cleaning up staging dir")
             (delete-dir! (io/file staging))
-            (throw e)))
-        true))))
+            (throw e)))))))
+
+(def ^:private report-data-files
+  "Always written, whatever :export-formats says, and holding every
+  report between them: one of them changes iff a report did."
+  #{"reports/all-open.json" "reports/all-closed.json"})
 
 (defn- notify-exported!
-  "Cron notification: one stderr line iff real work was published
-  (\"Wrote ...\" progress goes to stdout).  Names the changed report
-  types per source (pre-filter counts); full re-exports are flagged;
-  runs triggered solely by thread replies stay silent."
-  [exported-srcs incremental? new-st state-st]
-  (let [summaries (into {}
-                        (keep (fn [s]
-                                (when-let [sm (fmt-change-summary
-                                               (get new-st s) (get state-st s))]
-                                  [s sm])))
-                        exported-srcs)]
-    (when (and (seq exported-srcs)
-               (or (not incremental?) (seq summaries)))
+  "Cron notification: one stderr line naming the sources whose reports
+  changed (\"Wrote ...\" progress goes to stdout).  `changes` maps each
+  exported source to the paths `publish-source!` returned; a run that
+  only refreshed timestamps or statistics stays silent."
+  [changes]
+  (let [srcs (keep (fn [[src paths]] (when (some report-data-files paths) src))
+                   changes)]
+    (when (seq srcs)
       (binding [*out* *err*]
-        (println
-         (str "bone: exported "
-              (str/join ", "
-                        (map (fn [s]
-                               (if-let [summary (get summaries s)]
-                                 (str s " (" summary ")")
-                                 s))
-                             exported-srcs))
-              (when-not incremental? " [full re-export]")))))))
+        (println (str "bone: exported " (str/join ", " srcs)))))))
 
 (defn -main [& args]
   (let [{:keys [format source-name min-priority min-status theme page-size closed-retention
-                topics-filter html-columns html-columns-sort]
+                topics-filter html-columns html-columns-sort force-all?]
          :as opts}
         (update (parse-cli-args args) :format #(or % "all"))
         config     (load-config)
         source-map (build-source-map config)
         _          (validate-opts! opts source-map)
+        ;; -p/-s/--topics-filter publish a partial dashboard, -n a
+        ;; single source: such a run is never skipped and never counts
+        ;; as the last full export.
+        filtered?  (boolean (and (not= format "root")
+                                 (or min-priority min-status topics-filter)))
+        full?      (and (= format "all") (not filtered?) (nil? source-name))
         conn       (d/get-conn (db-path config) bone-schema {:wal? false})]
     (try
       (let [;; Watermark for save-last-export!: taken *before* the DB snapshot,
             ;; otherwise daemon transactions racing with this export would fall
-            ;; before the saved watermark and be skipped forever by the next
-            ;; incremental run.
+            ;; before the saved watermark and be missed by the next run.
             run-started (java.util.Date.)
-            db          (d/db conn)
-            {:keys [last-export config-changed? shell-changed? day-crossed?
-                    filtered? incremental? skip?]}
-            (export-plan opts config db run-started)]
-        (when config-changed?
-          (log/info "Config changed since last export, forcing full re-export."))
-        ;; Dropped before publishing, so that a failed run is covered too.
+            db          (d/db conn)]
+        ;; Dropped before publishing, so that a failed run is covered too:
+        ;; the next run must replace the partial dashboard.
         (when filtered?
           (clear-last-export!)
-          (log/info "Filtered export: the next run will be a full re-export."))
-        (when (and shell-changed? (not config-changed?))
-          (log/info "Shell assets changed since last export, forcing full re-export."))
-        (when (and day-crossed? (not config-changed?) (not shell-changed?) (not (:force-all? opts)))
-          (log/info "Retention/awaiting configured and a day has passed, forcing full re-export."))
-        (if skip?
+          (log/info "Filtered export: the next run will not be skipped."))
+        (if (and full? (not force-all?) (up-to-date? db run-started))
           (log/info "Nothing changed since last export, skipping.")
-          ;; Resolve the source list *before* the expensive DB pull so we
-          ;; can determine which sources actually need re-export.
           (let [effective-theme (or theme (:theme config))
                 _               (when effective-theme (set-theme! effective-theme))
                 source-names    (if source-name
                                   [source-name]
                                   (mapv :name (:sources config)))
-                ;; Per-source, per-type change detection: {source -> {type count}}.
-                ;; Enables both source-level skip and intra-source per-type skip.
-                changed-st      (when incremental?
-                                  (changed-source-types-since db last-export))
-                ;; Split the cron notification's counts: genuine additions
-                ;; (new reports, by origin-email date) vs effective report
-                ;; modifications (status/flags/relations/expiry), excluding
-                ;; mere thread growth.  changed-st still drives re-export.
-                new-st          (when incremental?
-                                  (new-source-types-since db last-export))
-                state-st        (when incremental?
-                                  (state-changed-source-types-since db last-export))
-                export-names    (if (and incremental? (seq changed-st))
-                                  (filterv #(contains? changed-st %) source-names)
-                                  source-names)]
-            (when (and incremental? (seq changed-st))
-              (log/info "Incremental: changed sources:"
-                        (str/join ", " (map (fn [[s ts]] (str s " (" (fmt-type-counts ts) ")"))
-                                            changed-st))))
-            (when (and incremental? (seq changed-st) (< (count export-names) (count source-names)))
-              (let [skipped (remove (set export-names) source-names)]
-                (doseq [s skipped]
-                  (log/info (str "[" s "]") "no changes, skipping."))))
-            ;; Only load all reports and votes when there is actual work to do.
-            ;; Collect the source names actually exported so we can skip the
-            ;; root index when nothing changed and notify on the cron mail.
-            (let [exported-srcs
-                  (if (and (not= format "root") (seq export-names))
-                    (let [votes       (votes-by-report
-                                       (d/q '[:find ?r ?val ?voter ?emid ?hdrs
-                                              :where
-                                              [?v :vote/report ?r]
-                                              [?v :vote/value  ?val]
-                                              [?v :vote/voter  ?voter]
-                                              [?v :vote/email  ?e]
-                                              [?e :email/message-id ?emid]
-                                              [(get-else $ ?e :email/headers-edn "") ?hdrs]]
-                                            db))
-                          cli-tf      (resolve-topics-filter topics-filter)
-                          drop-cutoff (resolve-closed-retention closed-retention)
-                          _           (when cli-tf
-                                        (log/info "CLI topics filter:" (str/join ", " cli-tf)))
-                          _           (when drop-cutoff
-                                        (log/info "Dropping reports closed before" drop-cutoff))
-                          ctx         {:source-map      source-map
-                                       :maintainers-map (build-maintainers source-map)
-                                       :all-reps        (all-reports-by-date db)
-                                       :cli-tf          cli-tf
-                                       :drop-cutoff     drop-cutoff
-                                       ;; Flags forwarded to the index/stats/docs
-                                       ;; sub-scripts: an explicit whitelist rebuilt from
-                                       ;; the parsed flags (raw-token subtraction used to
-                                       ;; strip flags whose value collided, e.g. with the
-                                       ;; format name).
-                                       :cli-extra       (cond-> []
-                                                          effective-theme   (into ["--html-theme" effective-theme])
-                                                          page-size         (into ["--html-page-size" (str page-size)])
-                                                          html-columns      (into ["--html-columns" html-columns])
-                                                          html-columns-sort (into ["--html-columns-sort" html-columns-sort]))
-                                       :changed-st      changed-st
-                                       :incremental?    incremental?
-                                       :last-export     last-export
-                                       :min-priority    min-priority
-                                       :min-status      min-status}]
-                      (binding [*export-ctx* (build-export-ctx db votes config)]
-                        (reduce (fn [exported src-name]
-                                  (if (publish-source! ctx src-name)
-                                    (conj exported src-name)
-                                    exported))
-                                [] export-names)))
-                    [])]
-              ;; Only regenerate root index when at least one source was exported,
-              ;; or when explicitly requested via "bb export root".
-              ;; Always list every configured source: source-names is narrowed
-              ;; to one entry by -n, and the root index must not shrink to it
-              ;; (the :when meta filter drops never-exported sources anyway).
-              (when (or (= format "root") (seq exported-srcs))
-                (dump-root-index! (mapv :name (:sources config)) source-map))
-              (notify-exported! exported-srcs incremental? new-st state-st))
-            ;; Advance the incremental watermark only after a full,
-            ;; unfiltered run: a partial run (-n, or a priority/status/
-            ;; topics filter) does not publish everything,
-            ;; so moving the watermark would hide those changes from the
-            ;; next incremental export.  --closed-retention is fine: it
-            ;; only drops old closed reports, and day-crossed? forces a
-            ;; daily full run to keep retention output converged.
-            (when (and (= format "all")
-                       (nil? source-name)
-                       (nil? min-priority)
-                       (nil? min-status)
-                       (nil? topics-filter))
+                ;; {source-name changed-paths} for the sources published.
+                changes
+                (if (= format "root")
+                  {}
+                  (let [votes       (votes-by-report
+                                     (d/q '[:find ?r ?val ?voter ?emid ?hdrs
+                                            :where
+                                            [?v :vote/report ?r]
+                                            [?v :vote/value  ?val]
+                                            [?v :vote/voter  ?voter]
+                                            [?v :vote/email  ?e]
+                                            [?e :email/message-id ?emid]
+                                            [(get-else $ ?e :email/headers-edn "") ?hdrs]]
+                                          db))
+                        cli-tf      (resolve-topics-filter topics-filter)
+                        drop-cutoff (resolve-closed-retention closed-retention)
+                        _           (when cli-tf
+                                      (log/info "CLI topics filter:" (str/join ", " cli-tf)))
+                        _           (when drop-cutoff
+                                      (log/info "Dropping reports closed before" drop-cutoff))
+                        ctx         {:source-map      source-map
+                                     :maintainers-map (build-maintainers source-map)
+                                     :all-reps        (all-reports-by-date db)
+                                     :cli-tf          cli-tf
+                                     :drop-cutoff     drop-cutoff
+                                     ;; Flags forwarded to the index/stats/docs
+                                     ;; sub-scripts: an explicit whitelist rebuilt from
+                                     ;; the parsed flags (raw-token subtraction used to
+                                     ;; strip flags whose value collided, e.g. with the
+                                     ;; format name).
+                                     :cli-extra       (cond-> []
+                                                        effective-theme   (into ["--html-theme" effective-theme])
+                                                        page-size         (into ["--html-page-size" (str page-size)])
+                                                        html-columns      (into ["--html-columns" html-columns])
+                                                        html-columns-sort (into ["--html-columns-sort" html-columns-sort]))
+                                     :min-priority    min-priority
+                                     :min-status      min-status}]
+                    (binding [*export-ctx* (build-export-ctx db votes config)]
+                      (into {}
+                            (keep (fn [src-name]
+                                    (when-let [changed (publish-source! ctx src-name)]
+                                      [src-name changed])))
+                            source-names))))]
+            ;; Always list every configured source: source-names is narrowed
+            ;; to one entry by -n, and the root index must not shrink to it
+            ;; (the :when meta filter drops never-exported sources anyway).
+            (when (or (= format "root") (seq changes))
+              (dump-root-index! (mapv :name (:sources config)) source-map))
+            (notify-exported! changes)
+            (when full?
               (save-last-export! run-started)))))
       (finally
         ;; A dead pod makes d/close throw "Stream closed", which would

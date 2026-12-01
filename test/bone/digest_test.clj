@@ -2712,6 +2712,26 @@
         (finally
           (teardown! ctx))))))
 
+(deftest digested-email-stamps-last-modified
+  (testing "bb export reads :meta/last-modified to skip a run: every digested email moves it."
+    (let [{:keys [conn] :as ctx} (setup-db!)
+          stamp (fn []
+                  (let [db (d/db conn)]
+                    (when-let [e (d/entid db [:meta/ident "global"])]
+                      (:meta/last-modified (d/pull db [:meta/last-modified] e)))))]
+      (try
+        (is (nil? (stamp)))
+        (store-and-process! conn
+                            (mk-email {:mid "<stamp-1@test.org>"
+                                       :subject "Hello"
+                                       :from "user@test.org"
+                                       :date #inst "2026-05-01T10:00:00"
+                                       :body "No report, no command.\n"})
+                            "direct")
+        (is (inst? (stamp)))
+        (finally
+          (teardown! ctx))))))
+
 (deftest topics-line-edits-subject-topics
   (testing "Topics: edits the list set by the subject, No topics: clears it"
     (let [{:keys [conn] :as ctx} (setup-db!)]

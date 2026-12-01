@@ -208,8 +208,7 @@
            :report/message-id-hash (common/mid-hash message-id)
            :report/last-activity (or email-date now)}
           (remove (comp nil? val))
-          {:report/created-at now
-           :report/last-activity-address (:email/author-address email)
+          {:report/last-activity-address (:email/author-address email)
            :report/version (:version report-info)
            :report/topic (when (:topic report-info) email-eid)
            :report/topic-value (:topic report-info)
@@ -290,7 +289,6 @@
                               {:from-eid release-report-eid
                                :to-eid   chg-rid
                                :kind     :related-to}))
-      (tracking/bump-report-updated! conn open-chgs)
       (log/info "Auto-closed" (count open-chgs)
                 "[CHG" version "] (superseded by release)"))))
 
@@ -610,11 +608,6 @@
             (ensure-participant! conn source-name from-addr
                                  (:email/author-name email) (:email/date-sent email)
                                  :contributor? (= :patch (:type report-info)))
-            ;; create-report! stamps :report/created-at, which the cron
-            ;; notification uses to report this as a new addition rather than
-            ;; a modification -- so bump updated-at only (to drive re-export),
-            ;; not state-changed-at.
-            (tracking/bump-report-updated! conn rid false)
             [rid report-info]))
 
       (:denied-channel :denied-role)
@@ -628,17 +621,12 @@
       [nil report-info])))
 
 (defn- attach-as-descendant!
-  "Record the email under its threaded parents and bump their
-  updated-at timestamp.  Threading is independent from command
-  dispatch -- it happens whenever the email is a reply, regardless
-  of whether the email also created a report."
+  "Record the email under its threaded parents.  Threading is
+  independent from command dispatch -- it happens whenever the email
+  is a reply, regardless of whether the email also created a report."
   [conn eid email from-addr parent-eids]
   (doseq [rid parent-eids]
-    (add-descendant! conn rid eid (:email/date-sent email) from-addr))
-  ;; A threaded reply grows the report's context but does not change the
-  ;; report's own state -- bump updated-at (for re-export) only, not
-  ;; state-changed-at.
-  (tracking/bump-report-updated! conn parent-eids false))
+    (add-descendant! conn rid eid (:email/date-sent email) from-addr)))
 
 (defn- report-types
   "Map {rid report-type} for the report eids `rids`."
@@ -770,7 +758,6 @@
       (when (seq patch-rids)
         (d/transact! conn (vec (for [rid patch-rids, tr trailers]
                                  [:db/add rid :report/trailers tr])))
-        (tracking/bump-report-updated! conn patch-rids false)
         (log/info "Collected" (count trailers) "trailer(s) on"
                   (count patch-rids) "patch report(s)")))))
 
@@ -995,26 +982,31 @@
          [source-name delivery] (resolve-email-source email resolved-source)]
      (if-not source-name
        (log/debug "No matching source for" message-id "-- skipping")
-       (let [source-cfg   (when-let [cfg (get source-map source-name)]
-                            (periods/source-cfg-at-date cfg (:email/date-sent email)))
-             via-channel? (common/sent-via-source-channel? delivery source-cfg)
-             ;; Phase 2: detect and maybe create report.  It runs before
-             ;; the pending check, so a pending email already went
-             ;; through it on arrival (hence `was-pending?` as replay).
-             [report-eid report-info]
-             (maybe-create-report! conn eid message-id email from-addr
-                                   source-name source-cfg via-channel?
-                                   was-pending?)]
-         (if (or force-thread? (thread-anchorable? (d/db conn) email))
-           (process-anchored! conn source-map sources
-                              {:email        email
-                               :source-name  source-name
-                               :delivery     delivery
-                               :via-channel? via-channel?
-                               :report-eid   report-eid
-                               :report-info  report-info
-                               :was-pending? was-pending?})
-           (defer-pending! conn source-map sources email opts)))))))
+       ;; One stamp per digested email, whatever it changed: bb export
+       ;; compares it with its last run (see bone.tracking).
+       (try
+         (let [source-cfg   (when-let [cfg (get source-map source-name)]
+                              (periods/source-cfg-at-date cfg (:email/date-sent email)))
+               via-channel? (common/sent-via-source-channel? delivery source-cfg)
+               ;; Phase 2: detect and maybe create report.  It runs before
+               ;; the pending check, so a pending email already went
+               ;; through it on arrival (hence `was-pending?` as replay).
+               [report-eid report-info]
+               (maybe-create-report! conn eid message-id email from-addr
+                                     source-name source-cfg via-channel?
+                                     was-pending?)]
+           (if (or force-thread? (thread-anchorable? (d/db conn) email))
+             (process-anchored! conn source-map sources
+                                {:email        email
+                                 :source-name  source-name
+                                 :delivery     delivery
+                                 :via-channel? via-channel?
+                                 :report-eid   report-eid
+                                 :report-info  report-info
+                                 :was-pending? was-pending?})
+             (defer-pending! conn source-map sources email opts)))
+         (finally
+           (tracking/mark-modified! conn)))))))
 
 ;; Message-ids being digested, so that two watch threads never digest
 ;; one email at once (:owned).  A pending email found owned is not

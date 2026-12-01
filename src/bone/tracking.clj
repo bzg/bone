@@ -3,29 +3,19 @@
 ;; License-Filename: LICENSES/EPL-2.0.txt
 
 (ns bone.tracking
-  "Change-tracking helpers for incremental export.
+  "Database-level timestamps read by the bb scripts.
   Separated from bone.common so that common stays datalevin-free."
   (:require [datalevin.core :as d])
   (:import [java.util Date]))
 
 (def ^:const meta-ident "global")
 
-(defn bump-report-updated!
-  "Mark reports (eid or coll) as changed for incremental export:
-  sets :report/updated-at and :meta/last-modified to now.  When
-  `state-change?` (default true), also sets :report/state-changed-at,
-  the last *effective* change to the report itself; pass false for
-  contextual changes (new reply, own creation) that must re-export
-  but are not state modifications for the cron notification."
-  ([conn report-eid] (bump-report-updated! conn report-eid true))
-  ([conn report-eid state-change?]
-   (let [now  (Date.)
-         eids (if (coll? report-eid) report-eid [report-eid])
-         base (cond-> {:report/updated-at now}
-                state-change? (assoc :report/state-changed-at now))]
-     (d/transact! conn (into [{:meta/ident meta-ident :meta/last-modified now}]
-                             (map (fn [eid] (assoc base :db/id eid)))
-                             eids)))))
+(defn mark-modified!
+  "Stamp :meta/last-modified with now: bb export skips its run when
+  the database was not modified since the previous one.  Called once
+  per digested email and once per expiry pass, not per change."
+  [conn]
+  (d/transact! conn [{:meta/ident meta-ident :meta/last-modified (Date.)}]))
 
 (defn ensure-created-at!
   "Stamp :meta/created-at once, the first time the database is opened:

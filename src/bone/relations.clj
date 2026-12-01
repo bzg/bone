@@ -12,7 +12,6 @@
             [datalevin.core :as d]
             [bone.common :as common]
             [bone.commands.registry :as registry]
-            [bone.tracking :as tracking]
             [taoensso.timbre :as log]))
 
 (def all-kinds
@@ -306,27 +305,25 @@
 (declare propagate-patch-closure!)
 
 (defn- close-resolved-targets!
-  "Close the still-open `bugs` as :resolved by `email-eid`.  Returns
-  the eids actually closed.  One snapshot is safe: bug-eids are
-  distinct, so closing bug-A doesn't change bug-B's :report/closed."
+  "Close the still-open `bugs` as :resolved by `email-eid`.  One
+  snapshot is safe: bug-eids are distinct, so closing bug-A doesn't
+  change bug-B's :report/closed."
   [conn db bugs email-eid]
   (let [closed-bugs (when (seq bugs)
                       (set (d/q '[:find [?b ...]
                                   :in $ [?b ...]
                                   :where [?b :report/closed _]]
-                                db bugs)))
-        to-close    (remove #(contains? closed-bugs %) bugs)]
-    (doseq [bug-eid to-close]
+                                db bugs)))]
+    (doseq [bug-eid (remove #(contains? closed-bugs %) bugs)]
       (d/transact! conn [{:db/id bug-eid
                           :report/closed email-eid
-                          :report/close-reason :resolved}]))
-    to-close))
+                          :report/close-reason :resolved}]))))
 
 (defn- supersede-upthread-revisions!
   "Applying `patch-eid` retires its stale upthread revisions: close
   them as :superseded, pose the audit relations, and transfer their
   auto-credits, exactly like an arrival-time auto-supersession would
-  have.  Returns the eids superseded."
+  have."
   [conn db patch-eid email-eid]
   (let [ancestors (open-patch-thread-ancestors db patch-eid)
         closer    (when (seq ancestors)
@@ -344,35 +341,29 @@
       (log/info "Auto-closed patch"
                 (pr-str (:report/message-id
                          (d/pull (d/db conn) [:report/message-id] anc)))
-                "(superseded by applied downthread revision)"))
-    ancestors))
+                "(superseded by applied downthread revision)"))))
 
 (defn- retract-canceled-credits!
   "Retract the :acked/:owned credits the canceled `patch-eid` had
-  earned on `bugs`.  Returns the bug eids touched."
+  earned on `bugs`."
   [conn patch-eid bugs]
-  (reduce
-   (fn [acc bug-eid]
-     (let [db' (d/db conn)
-           tx  (cond-> []
-                 (earned-by? db' bug-eid patch-eid :report/acked)
-                 (into (retract-auto-credit-tx db' bug-eid
-                                               :report/acked :report/acked-address))
-                 (earned-by? db' bug-eid patch-eid :report/owned)
-                 (into (retract-auto-credit-tx db' bug-eid
-                                               :report/owned :report/owned-address)))]
-       (if (seq tx)
-         (do (d/transact! conn tx)
-             (conj acc bug-eid))
-         acc)))
-   [] bugs))
+  (doseq [bug-eid bugs]
+    (let [db (d/db conn)
+          tx (cond-> []
+               (earned-by? db bug-eid patch-eid :report/acked)
+               (into (retract-auto-credit-tx db bug-eid
+                                             :report/acked :report/acked-address))
+               (earned-by? db bug-eid patch-eid :report/owned)
+               (into (retract-auto-credit-tx db bug-eid
+                                             :report/owned :report/owned-address)))]
+      (when (seq tx)
+        (d/transact! conn tx)))))
 
 (defn- transfer-superseded-ownership!
   "Hand the :owned credit the superseded `patch-eid` had earned on
   `bugs` to `successor-eid`, which also inherits the :resolves link.
   :acked is a historical act -- whoever first confirmed the bug
-  remains its acker, even when the resolving patch is replaced.
-  Returns the bug eids touched."
+  remains its acker, even when the resolving patch is replaced."
   [conn db patch-eid bugs successor-eid]
   (let [succ         (d/pull db [{:report/email [:db/id :email/author-address
                                                  :email/date-sent]}]
@@ -381,26 +372,15 @@
         succ-addr    (some-> succ :report/email :email/author-address)
         succ-date    (or (some-> succ :report/email :email/date-sent)
                          (java.util.Date.))]
-    (reduce
-     (fn [acc bug-eid]
-       (let [db' (d/db conn)
-             tx  (when (earned-by? db' bug-eid patch-eid :report/owned)
-                   [{:db/id bug-eid
-                     :report/owned succ-eml-eid
-                     :report/owned-address (some-> succ-addr str/lower-case)}])
-             _   (when (seq tx)
-                   (d/transact! conn tx))
-             ;; Successor inherits the :resolves link (truthy iff
-             ;; something changed).
-             posed (pose-if-absent!
-                    conn {:from-eid successor-eid :to-eid bug-eid
-                          :kind :resolves
-                          :setter succ-addr :email-eid succ-eml-eid
-                          :posed-at succ-date})]
-         (if (or (seq tx) posed)
-           (conj acc bug-eid)
-           acc)))
-     [] bugs)))
+    (doseq [bug-eid bugs]
+      (when (earned-by? (d/db conn) bug-eid patch-eid :report/owned)
+        (d/transact! conn [{:db/id bug-eid
+                            :report/owned succ-eml-eid
+                            :report/owned-address (some-> succ-addr str/lower-case)}]))
+      (pose-if-absent! conn {:from-eid successor-eid :to-eid bug-eid
+                             :kind :resolves
+                             :setter succ-addr :email-eid succ-eml-eid
+                             :posed-at succ-date}))))
 
 (defn closure-propagates?
   "Pure.  Whether a patch closed for `close-reason` on a source
@@ -422,25 +402,20 @@
   replaced); :canceled retracts the earned credits; :superseded
   transfers :owned to `successor-eid` (acked stays with the original
   acker -- a historical act, not transferable).  The :patch-triggers?
-  gate is the caller's, through `closure-propagates?`.  Bumps every
-  modified target so the incremental export and notifications pick
-  them up."
+  gate is the caller's, through `closure-propagates?`."
   [conn patch-eid email-eid close-reason successor-eid]
   (let [db      (d/db conn)
         bugs    (active-targets db patch-eid :resolves)
-        {:keys [targets upthread]} (get registry/patch-closure-effects close-reason)
-        touched (-> (case targets
-                      :close           (close-resolved-targets! conn db bugs email-eid)
-                      :retract-credits (retract-canceled-credits! conn patch-eid bugs)
-                      :transfer-owned  (when successor-eid
-                                         (transfer-superseded-ownership! conn db patch-eid bugs
-                                                                         successor-eid))
-                      nil)
-                    vec
-                    (into (when (= :supersede upthread)
-                            (supersede-upthread-revisions! conn db patch-eid email-eid))))]
-    (when (seq touched)
-      (tracking/bump-report-updated! conn touched))))
+        {:keys [targets upthread]} (get registry/patch-closure-effects close-reason)]
+    (case targets
+      :close           (close-resolved-targets! conn db bugs email-eid)
+      :retract-credits (retract-canceled-credits! conn patch-eid bugs)
+      :transfer-owned  (when successor-eid
+                         (transfer-superseded-ownership! conn db patch-eid bugs
+                                                         successor-eid))
+      nil)
+    (when (= :supersede upthread)
+      (supersede-upthread-revisions! conn db patch-eid email-eid))))
 
 (defn supersede-report!
   "Close `old-rid` as :superseded by `new-report-eid`, posing the
@@ -474,5 +449,4 @@
     (doseq [kind existing]
       (pose-from-email! conn email (assoc endpoints :kind kind)))
     (propagate-patch-closure! conn old-rid email-eid :superseded new-report-eid)
-    (tracking/bump-report-updated! conn old-rid)
     (log/info "Auto-closed patch" log-msg)))

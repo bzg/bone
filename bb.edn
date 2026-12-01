@@ -18,7 +18,7 @@
   notify     {:doc  "Send notification emails: bb notify [--dry-run] [--debug]"
               :task (apply shell "bb scripts/bone-notify.clj" *command-line-args*)}
 
-  clean      {:doc  "Remove public/ exports, stale AOT classes/, and reset the incremental-export watermark"
+  clean      {:doc  "Remove public/ exports, stale AOT classes/, and the last-export timestamp"
               :task (do (doseq [f (.listFiles (clojure.java.io/file "public"))]
                          (rm-rf f)
                          (println "Deleted" (.getPath f)))
@@ -29,8 +29,8 @@
                          (when (.exists dir)
                           (rm-rf dir)
                           (println "Deleted classes/")))
-                        ;; Drop the incremental watermark so the next
-                        ;; export rebuilds everything.
+                        ;; Drop the last-export timestamp so the next
+                        ;; export is not skipped.
                         ;; .last-notify-failures.edn is owned by the
                         ;; notifier and survives.
                         (let [f (clojure.java.io/file "data/.last-export")]

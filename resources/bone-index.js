@@ -1233,11 +1233,6 @@ function initOpenReports(data) {
 
   buildTypeFilters();
 
-  if (data.generated) {
-    var g = document.getElementById('generated-at');
-    if (g) g.textContent = 'Generated ' + data.generated;
-  }
-
   console.time('bone:initial-render');
   restoreFromURL();
   console.timeEnd('bone:initial-render');
@@ -1267,3 +1262,14 @@ fetch(boneConfig.openJsonUrl)
     var s = document.getElementById('status');
     if (s) s.textContent = 'Failed to load reports.';
   });
+
+// The export timestamp lives in meta.json, next to the reports: keeping
+// it out of all-open.json leaves that file unchanged, hence cached,
+// while the open reports do not change.
+fetch(boneConfig.openJsonUrl.replace(/[^\/]*$/, 'meta.json'))
+  .then(function(resp) { return resp.json(); })
+  .then(function(meta) {
+    var g = document.getElementById('generated-at');
+    if (g && meta.generated) g.textContent = 'Generated ' + meta.generated;
+  })
+  .catch(function() {});

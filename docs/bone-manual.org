@@ -646,12 +646,17 @@ description, for filtering.  HTML pages advertise their feeds,
 ([[https://www.rssboard.org/rss-autodiscovery][RSS autodiscovery]]); set =:base-url= to make these links absolute,
 as the specification recommends.
 
-Export is incremental: it covers only the sources modified since the
-last export.  =--force= rebuilds everything.
+Every export rewrites every file, then gives each file identical to
+the one already published its previous modification time, so that
+web clients do not download again what did not change.  A run is
+skipped when neither the database nor =config.edn= changed since the
+last export of the day; =--force= runs it anyway.  On stderr, one
+=bone: exported <sources>= line names the sources whose reports
+changed, for a cron mail.
 
-[[#cli-reference][CLI reference]] lists the export flags.  A run with =-p=, =-s= or
-=--topics-filter= is never incremental, and the next run is a full
-re-export.
+[[#cli-reference][CLI reference]] lists the export flags.  A run with =-p=, =-s=,
+=--topics-filter= or =-n= is never skipped, and neither is the run
+after a filtered one.
 
 ** Vote transparency
 
@@ -1309,19 +1314,19 @@ Export, notification and maintenance tasks run through [[https://babashka.org/][
 
 | Task                  | Purpose                                                      |
 |-----------------------+--------------------------------------------------------------|
-| =bb export=             | Incremental export of all formats (skips unchanged sources)  |
+| =bb export=             | Export all formats (skipped when nothing changed)            |
 | =bb export root=        | Regenerate the top-level =index.html= only (or =--index-only=)   |
 | =bb notify=             | Send notification emails                                     |
 | =bb maintenance=        | Orphan emails and command failures ([[#maintenance][Maintenance]])             |
 | =bb test-config [path]= | Validate =config.edn=                                          |
 | =bb test-smtp=          | Test the SMTP config; dry run unless =--send=                  |
 | =bb build-jar=          | Build =target/bone.jar= and the =bin/bone= wrapper               |
-| =bb clean=              | Remove the files in =public/= and reset the incremental export |
+| =bb clean=              | Remove the files in =public/= and the last-export timestamp    |
 | =bb test-search=        | Run the search-engine conformance cases (needs node)         |
 
 | Task        | Flag                    | Purpose                                                |
 |-------------+-------------------------+--------------------------------------------------------|
-| export      | =--force=                 | Full rebuild, ignore timestamps                        |
+| export      | =--force=                 | Export even if nothing changed                         |
 |             | =-n <source>=             | Restrict to one source                                 |
 |             | =-p <N>=                  | Minimum priority (1-3)                                 |
 |             | =-s <N>=                  | Minimum status (1-7)                                   |

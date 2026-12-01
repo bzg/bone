@@ -437,8 +437,7 @@
     (io/make-parents out-file)
     (spit-html out-file html)
     ;; Routine progress on stdout (captured in the export log), not stderr:
-    ;; docs.html is now regenerated only on structural changes, and the cron
-    ;; notification is driven by an explicit summary line in bone-export.clj.
+    ;; the cron notification is an explicit summary line in bone-export.clj.
     (log/info "Wrote" out-file)))
 
 ;; Run only when invoked as a script, not when the file is loaded.

@@ -230,7 +230,7 @@
     :report/expiry-value
     :report/has-ics :report/has-text-attachments
     :report/trailers
-    :report/last-activity :report/last-activity-address :report/descendants :report/updated-at
+    :report/last-activity :report/last-activity-address :report/descendants
     ;; :email/source lets the export resolve the linked report's own
     ;; source (archive-url suppression and format-string).
     {:rel/_from [:rel/kind :rel/active? :rel/setter :rel/posed-at :rel/value

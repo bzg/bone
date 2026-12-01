@@ -50,7 +50,7 @@ scripts in `scripts/` are read-only.
 | `bone.series`    | Patch series tracking                                |
 | `bone.expire`    | Periodic report expiry (runs inside the daemon)      |
 | `bone.periods`   | Per-source time-windowed config overrides            |
-| `bone.tracking`  | Change-tracking for incremental export               |
+| `bone.tracking`  | Database timestamps read by the scripts              |
 | `bone.lookup`    | Entity lookups by message-id hash                    |
 | `bone.common`    | Shared utilities (JVM + Babashka)                    |
 | `bone.config`    | config.edn loading, source map, DB path (JVM + bb)   |
