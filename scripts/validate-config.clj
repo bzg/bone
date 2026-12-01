@@ -89,7 +89,7 @@
 (s/def :source/post-address ::email)
 
 ;; Per-source export overrides
-(s/def ::export-format #{"json" "rss" "org" "html" "stats" "patches" "text" "events"})
+(s/def ::export-format #{"json" "rss" "org"})
 (s/def :source/export-formats (s/coll-of ::export-format :kind vector? :min-count 1))
 (s/def :bone/export-formats :source/export-formats)
 

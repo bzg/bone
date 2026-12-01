@@ -21,9 +21,6 @@
  :email/subject               {:db/valueType :db.type/string}
  :email/from-name             {:db/valueType :db.type/string}
  :email/from-address          {:db/valueType :db.type/string}
- ;; Reply-To header, raw (kept for traceability when From is munged).
- :email/reply-to-name         {:db/valueType :db.type/string}
- :email/reply-to-address      {:db/valueType :db.type/string}
  ;; Effective author, resolved at source-classification time.
  ;; Equals from-address in the common case; falls back to the first
  ;; reply-to address when the From header is rewritten to the list
@@ -34,18 +31,9 @@
  ;; case-insensitive (bone.digest/open-patch-eids-by-sender compares
  ;; lowercased in a predicate, anchored on the :report/type index).
  :email/author-address        {:db/valueType :db.type/string}
- :email/to                    {:db/valueType   :db.type/string
-                               :db/cardinality :db.cardinality/many}
- :email/cc                    {:db/valueType   :db.type/string
-                               :db/cardinality :db.cardinality/many}
  :email/date-sent             {:db/valueType :db.type/instant}
- :email/date-received         {:db/valueType :db.type/instant}
  :email/body-text             {:db/valueType :db.type/string}
- :email/body-html             {:db/valueType :db.type/string}
  :email/body-text-from-html   {:db/valueType :db.type/string}
- :email/content-type          {:db/valueType :db.type/string}
- :email/flags                 {:db/valueType   :db.type/keyword
-                               :db/cardinality :db.cardinality/many}
  :email/attachments           {:db/valueType   :db.type/ref
                                :db/cardinality :db.cardinality/many
                                :db/isComponent true}
@@ -186,7 +174,6 @@
  :failure/reason      {:db/valueType :db.type/keyword}    ;; labels in bone.export/reason-labels
  :failure/command     {:db/valueType :db.type/string}
  :failure/audience    {:db/valueType :db.type/keyword}    ;; :author or :maintainers
- :failure/email       {:db/valueType :db.type/ref}        ;; the refusing email, when known
  :failure/report      {:db/valueType :db.type/ref}        ;; the targeted report, when it exists
 
  :report/series  {:db/valueType :db.type/ref}

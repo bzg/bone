@@ -164,11 +164,23 @@
     ;; identity attrs that downstream code reads) so the fixtures stay
     ;; concise and a fixture explicitly setting :email/author-* (e.g.
     ;; for a DMARC-munged scenario) overrides this default.
-    (let [emails (edn/read-string (slurp "resources/emails.edn"))]
-      (doseq [email emails]
+    ;; Stamp :email/source like the daemon does before the store
+    ;; (digest/pre-classify-source): the source of the In-Reply-To
+    ;; target wins over the headers.
+    (let [emails (edn/read-string (slurp "resources/emails.edn"))
+          by-mid (into {} (map (juxt :email/message-id identity)) emails)
+          src-of (fn src-of [seen email]
+                   (or (:email/source email)
+                       (when-let [parent (by-mid (:email/in-reply-to email))]
+                         (when-not (seen (:email/message-id parent))
+                           (src-of (conj seen (:email/message-id email)) parent)))
+                       (common/classify-source (:email/headers-edn email) sources)))]
+      (doseq [email emails
+              :let [src (src-of #{} email)]]
         (d/transact!
          conn
          [(cond-> email
+            src (assoc :email/source src)
             ;; Derive the lookup hash like ingest/email->txdata does;
             ;; fixtures only carry the raw mid.
             (:email/message-id email)
@@ -2695,8 +2707,7 @@
                         conn smap sources
                         (d/pull (d/db conn) digest/email-pull-pattern eid))))
           failures (fn []
-                     (map first (d/q '[:find (pull ?f [* {:failure/report [:report/message-id]}
-                                                       {:failure/email [:db/id :email/message-id]}])
+                     (map first (d/q '[:find (pull ?f [* {:failure/report [:report/message-id]}])
                                        :where [?f :failure/recorded-at]]
                                      (d/db conn))))]
       (try
@@ -2721,12 +2732,11 @@
           (is (= #inst "2026-05-01T11:00:00" (:failure/date f)))
           (is (inst? (:failure/recorded-at f)))
           (is (= "<db-bug@test.org>" (:report/message-id (:failure/report f))))
-          (is (= "<db-close@test.org>" (:email/message-id (:failure/email f))))
           ;; The same refusal recorded again is a no-op.
           (commands/record-failure! {:conn conn :source "direct"
                                      :from-addr "User@test.org"
                                      :email-date #inst "2026-05-01T11:00:00"
-                                     :email-eid (:db/id (:failure/email f))
+                                     :email-eid (lookup/email-eid (d/db conn) "<db-close@test.org>")
                                      :reason :insufficient-scope
                                      :command "Closed." :audience :maintainers})
           (is (= 1 (count (failures)))))

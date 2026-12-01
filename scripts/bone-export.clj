@@ -1649,8 +1649,7 @@
                      :source-map      source-map
                      :maintainers-map maintainers-map}]
     (when (ef "json") (dump-json! reports reports-dir source-name source-map maintainers-map))
-    ;; Votes are only consumed by JSON and HTML outputs.
-    (when (or (ef "json") (ef "html")) (dump-votes! reports reports-dir))
+    (when (ef "json") (dump-votes! reports reports-dir))
     (when (ef "rss")  (dump-rss!  reports reports-dir source-name source-map maintainers-map))
     (when (ef "org")  (dump-org!  reports reports-dir source-name source-map maintainers-map))
     (dump-per-type! scope ef :changed-types changed-types)

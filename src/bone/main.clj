@@ -269,18 +269,18 @@
         (if-not src-name
           (do (log/debug "No matching source for id:" id "-- not stored")
               :skip)
+          ;; store-email! returns false when the Message-ID is already
+          ;; stored: try-digest! then skips it if digested, else
+          ;; re-digests it from its stored :email/source (no
+          ;; :resolved-source: it may predate a config change).
           (let [store-opts (cond-> {:source src-name :message-id mid}
                              max-attachment-size (assoc :max-attachment-size
-                                                        max-attachment-size))]
-            ;; store-email! returns false when the Message-ID is already
-            ;; stored: try-digest! then skips it if digested, else
-            ;; re-digests it from its stored :email/source (no
-            ;; :resolved-source: it may predate a config change).
-            (let [stored? (ingest/store-email! db-conn msg store-opts)
-                  eid     (lookup/email-eid (d/db db-conn) mid)]
-              (try-digest! ctx
-                           (d/pull (d/db db-conn) digest/email-pull-pattern eid)
-                           mid (when stored? resolved)))))))))
+                                                        max-attachment-size))
+                stored?    (ingest/store-email! db-conn msg store-opts)
+                eid        (lookup/email-eid (d/db db-conn) mid)]
+            (try-digest! ctx
+                         (d/pull (d/db db-conn) digest/email-pull-pattern eid)
+                         mid (when stored? resolved))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Catch-up fetch (store+process per email)

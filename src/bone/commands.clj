@@ -272,7 +272,6 @@
              :failure/reason      reason
              :failure/command     command
              :failure/audience    (or audience :author)}
-      email-eid  (assoc :failure/email email-eid)
       report-eid (assoc :failure/report report-eid))))
 
 (defn record-failure!

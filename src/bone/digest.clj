@@ -496,54 +496,25 @@
   (when-let [e (lookup/email-eid db in-reply-to)]
     (:email/source (d/pull db [:email/source] e))))
 
-(defn- classify-email-source
-  "Shared source classification logic. Works on any headers (raw map or edn string).
-  Returns {:delivery :src-name :irt-src :hdr-src}."
-  [db sources headers in-reply-to]
-  (let [irt-src (source-from-in-reply-to db in-reply-to)
-        hdr-src (common/classify-source headers sources)]
-    {:delivery (common/classify-delivery headers)
-     :src-name (or irt-src hdr-src)
-     :irt-src  irt-src
-     :hdr-src  hdr-src}))
-
 (defn pre-classify-source
   "Pre-storage source classification on a raw mailseq msg.  Returns
-  `{:src-name :delivery}`; nil `:src-name` means do not store."
+  `{:src-name :delivery}`; nil `:src-name` means do not store.  The
+  source of the In-Reply-To target, when stored, wins over the headers."
   [db sources msg]
-  (let [headers (:headers msg)
-        irt     (common/extract-in-reply-to headers)
-        {:keys [src-name delivery]} (classify-email-source db sources headers irt)]
-    {:src-name src-name :delivery delivery}))
+  (let [headers (:headers msg)]
+    {:src-name (or (source-from-in-reply-to db (common/extract-in-reply-to headers))
+                   (common/classify-source headers sources))
+     :delivery (common/classify-delivery headers)}))
 
-(defn- resolve-email-source!
-  "Resolve [src-name email delivery] for processing.  `resolved` (from
-  `pre-classify-source`, optional) short-circuits both the DB read and
-  re-classification.  Else: read back a stored :email/source, or -- for
-  test emails with no source -- classify headers and persist it."
-  [conn email sources resolved]
-  (let [eid      (:db/id email)
-        mid      (:email/message-id email)
-        hdrs     (:email/headers-edn email)
-        existing (:email/source email)]
-    (cond
-      resolved
-      [(:src-name resolved) email (:delivery resolved)]
-
-      existing
-      [existing email (common/classify-delivery hdrs)]
-
-      :else
-      (let [irt (:email/in-reply-to email)
-            {:keys [delivery src-name irt-src hdr-src]}
-            (classify-email-source (d/db conn) sources hdrs irt)]
-        (when (and irt-src hdr-src (not= irt-src hdr-src))
-          (log/warn "Source mismatch for" mid
-                    "-- In-Reply-To says" irt-src
-                    "but headers say" hdr-src (str "(using " irt-src ")")))
-        (when src-name
-          (d/transact! conn [{:db/id eid :email/source src-name}]))
-        [src-name email delivery]))))
+(defn- resolve-email-source
+  "[src-name delivery] of a stored email: from `resolved` (what
+  `pre-classify-source` returned before the store) when given, else
+  from the stored :email/source and headers."
+  [email resolved]
+  (if resolved
+    [(:src-name resolved) (:delivery resolved)]
+    [(:email/source email)
+     (common/classify-delivery (:email/headers-edn email))]))
 
 ;; ---------------------------------------------------------------------------
 ;; Single-email processing -- pure decisions
@@ -1042,7 +1013,7 @@
          eid          (:db/id email)
          from-addr    (:email/author-address email)
          was-pending? (:email/pending-thread? email)
-         [source-name email delivery] (resolve-email-source! conn email sources resolved-source)]
+         [source-name delivery] (resolve-email-source email resolved-source)]
      (if-not source-name
        (log/debug "No matching source for" message-id "-- skipping")
        (let [source-cfg   (when-let [cfg (get source-map source-name)]

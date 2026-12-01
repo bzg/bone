@@ -122,19 +122,17 @@
       (is (= "alice@example.org" (:email/from-address tx)))
       (is (= "alice@example.org" (:email/author-address tx)))
       (is (= "Alice"             (:email/from-name tx)))
-      (is (= "Alice"             (:email/author-name tx)))
-      (is (nil? (:email/reply-to-address tx)))))
+      (is (= "Alice"             (:email/author-name tx)))))
 
-  (testing "Reply-To set without 'via' marker: author stays From, reply-to stored raw"
+  (testing "Reply-To set without 'via' marker: author stays From"
     (let [msg {:message-id "<rto@test.org>"
                :subject    "Hi"
                :from       [{:address "alice@example.org" :name "Alice"}]
                :reply-to   [{:address "alice-work@example.com"
                              :name    "Alice (work)"}]}
           tx (ingest/email->txdata msg)]
-      (is (= "alice@example.org"      (:email/author-address tx)))
-      (is (= "alice-work@example.com" (:email/reply-to-address tx)))
-      (is (= "Alice (work)"           (:email/reply-to-name tx)))))
+      (is (= "alice@example.org" (:email/author-address tx)))
+      (is (= "Alice"             (:email/author-name tx)))))
 
   (testing "Mailman/DMARC munging: author resolves to Reply-To"
     ;; Mirrors the BUG-org-habit fixture in the repo root.
@@ -147,8 +145,7 @@
           tx (ingest/email->txdata msg)]
       (is (= "emacs-orgmode@gnu.org"   (:email/from-address tx)))
       (is (= "mail@daniel-mendler.de"  (:email/author-address tx)))
-      (is (= "Daniel Mendler"          (:email/author-name tx)))
-      (is (= "mail@daniel-mendler.de"  (:email/reply-to-address tx))))))
+      (is (= "Daniel Mendler"          (:email/author-name tx))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Composite (source, id) dedup -- two sources may legitimately collide on
