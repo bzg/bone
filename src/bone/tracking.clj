@@ -27,11 +27,6 @@
                              (map (fn [eid] (assoc base :db/id eid)))
                              eids)))))
 
-(defn bump-global-modified!
-  "Bump :meta/last-modified without targeting a specific report."
-  [conn]
-  (d/transact! conn [{:meta/ident meta-ident :meta/last-modified (Date.)}]))
-
 (defn ensure-created-at!
   "Stamp :meta/created-at once, the first time the database is opened:
   its birth.  bb notify mails no command failure whose email predates

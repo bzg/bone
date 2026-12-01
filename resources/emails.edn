@@ -4,8 +4,8 @@
 ;; Emails are processed in order of :email/ingested-at.
 ;;
 ;; Actors:
-;;   admin@test.org     -- admin
-;;   maint@test.org     -- maintainer (added by role control in email 01)
+;;   admin@test.org     -- lead maintainer (test config)
+;;   maint@test.org     -- maintainer (test config)
 ;;   user@test.org      -- regular user
 ;;   voter1@test.org    -- voter
 ;;   voter2@test.org    -- voter
@@ -14,19 +14,6 @@
 ;; Source: public-list (list-backed)
 
 [
- ;; =========================================================================
- ;; 01 -- Admin adds a maintainer via role control
- ;; =========================================================================
- {
-  :email/id        "1"
-  :email/source     "direct"
-  :email/message-id "<01@test.org>"
-  :email/subject    "Admin setup"
-  :email/from-address "admin@test.org"
-  :email/date-sent  #inst "2026-01-01T10:00:00"
-  :email/ingested-at #inst "2026-01-01T10:00:00"
-  :email/body-text  "Add maintainer: maint@test.org\n"}
-
  ;; =========================================================================
  ;; 02 -- Bug report (from regular user)
  ;; =========================================================================
@@ -389,20 +376,6 @@
   :email/body-text  "Refactor patch.\n\ndiff --git a/parser.el b/parser.el\n--- a/parser.el\n+++ b/parser.el\n@@ -1,3 +1,3 @@\n-old\n+new\n"}
 
  ;; =========================================================================
- ;; 29 -- Role command sent via mailing list (has List-Id & List-Post -> ignored)
- ;; =========================================================================
- {
-  :email/id        "29"
-  :email/source     "direct"
-  :email/message-id "<29@test.org>"
-  :email/subject    "Role change"
-  :email/from-address "admin@test.org"
-  :email/date-sent  #inst "2026-01-13T10:00:00"
-  :email/ingested-at #inst "2026-01-13T10:00:00"
-  :email/body-text  "Add maintainer: evil@hacker.org\n"
-  :email/headers-edn "{\"List-Id\" \"<emacs-orgmode.gnu.org>\" \"List-Post\" \"<mailto:list@test.org>\"}"}
-
- ;; =========================================================================
  ;; 30 -- Bug on list-backed source, correct List-Post (allowed)
  ;; =========================================================================
  {
@@ -531,55 +504,6 @@
   :email/in-reply-to "<23@test.org>"
   :email/references "<23@test.org>"
   :email/body-text  "Here is a fix for the slow export bug.\n\ndiff --git a/export.clj b/export.clj\n--- a/export.clj\n+++ b/export.clj\n@@ -10,3 +10,3 @@\n-(defn slow-fn [] ...)\n+(defn fast-fn [] ...)\n"}
-
- ;; =========================================================================
- ;; 41 -- Add then remove maintainer (admin)
- ;; =========================================================================
- {
-  :email/id        "41"
-  :email/source     "direct"
-  :email/message-id "<41@test.org>"
-  :email/subject    "Add second maintainer"
-  :email/from-address "admin@test.org"
-  :email/date-sent  #inst "2026-01-18T10:00:00"
-  :email/ingested-at #inst "2026-01-18T10:00:00"
-  :email/body-text  "Add maintainer: maint2@test.org\n"}
-
- {
-  :email/id        "42"
-  :email/source     "direct"
-  :email/message-id "<42@test.org>"
-  :email/subject    "Remove second maintainer"
-  :email/from-address "admin@test.org"
-  :email/date-sent  #inst "2026-01-18T11:00:00"
-  :email/ingested-at #inst "2026-01-18T11:00:00"
-  :email/body-text  "Remove maintainer: maint2@test.org\n"}
-
- ;; =========================================================================
- ;; 45 -- Maintainer adds another maintainer (permitted)
- ;; =========================================================================
- {
-  :email/id        "45"
-  :email/source     "direct"
-  :email/message-id "<45@test.org>"
-  :email/subject    "Maint adds peer"
-  :email/from-address "maint@test.org"
-  :email/date-sent  #inst "2026-01-18T14:00:00"
-  :email/ingested-at #inst "2026-01-18T14:00:00"
-  :email/body-text  "Add maintainer: maint3@test.org\n"}
-
- ;; =========================================================================
- ;; 47 -- Regular user tries to add maintainer (denied)
- ;; =========================================================================
- {
-  :email/id        "47"
-  :email/source     "direct"
-  :email/message-id "<47@test.org>"
-  :email/subject    "User tries role escalation"
-  :email/from-address "user@test.org"
-  :email/date-sent  #inst "2026-01-18T16:00:00"
-  :email/ingested-at #inst "2026-01-18T16:00:00"
-  :email/body-text  "Add maintainer: user@test.org\n"}
 
  ;; =========================================================================
  ;; 48 -- Trigger with semicolon punctuation

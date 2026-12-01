@@ -108,3 +108,16 @@
       [{} {:start "2020-01-01"}]                       #"missing :end"
       [{:end "2020-01-01"} {}]                         #"missing :start"
       ["oops"]                                         #"not a map")))
+
+(deftest maintainers-over-time-test
+  (let [src {:maintainers ["Now@x.org"]
+             :periods     [{:end "2020-01-01" :maintainers ["old@x.org"]}
+                           {:start "2020-01-01" :end "2024-01-01"}]}]
+    (testing "an email is checked against the maintainers of its date"
+      (is (common/maintainer? (p/source-cfg-at-date src (d "2019-06-01")) "old@x.org"))
+      (is (not (common/maintainer? (p/source-cfg-at-date src (d "2019-06-01")) "now@x.org")))
+      (is (common/maintainer? (p/source-cfg-at-date src (d "2022-06-01")) "now@x.org")))
+    (testing "current maintainers: past the last period, the source level"
+      (is (= ["now@x.org"] (p/current-maintainers src))))
+    (testing "all-maintainers unions the source level and every period"
+      (is (= #{"now@x.org" "old@x.org"} (p/all-maintainers src))))))

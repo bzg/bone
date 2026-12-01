@@ -21,10 +21,11 @@
             [bone.common :refer [default-labels default-commands close-reasons
                                     resolve-labels-map resolve-commands-map
                                     resolve-command-syntax
-                                    format-date-iso bone-schema lead-maintainer]]
+                                    bone-schema]]
             [bone.config :refer [load-config db-path build-source-map]]
             [bone.export :refer [reproducible-config-str parse-cli-args load-mailmap]]
-            [bone.common-bb :refer [load-datalevin-pod! dq get-tenures]]
+            [bone.periods :as periods]
+            [bone.common-bb :refer [load-datalevin-pod! dq]]
             [bone.html-bb :refer [set-theme! head-hiccup
                                      footer-css theme-toggle-css bone-footer wrap-js
                                      spit-html theme-toggle-js nav-bar
@@ -358,37 +359,20 @@
                {})))
 
 (defn maintainers-section
-  "Hiccup section listing all maintainer tenures (active and closed),
-  with :from/:to dates when known. The lead maintainer is highlighted.
-  Identical rendered entries are deduplicated: when several email
-  addresses resolve to the same display name (via mailmap.edn) with
-  the same date range and lead status, only one entry is shown."
-  [db source-name]
+  "Hiccup section listing the current maintainers of `source-cfg`, the
+  lead (first in the config) highlighted.  Identical rendered entries
+  are deduplicated: when several addresses resolve to the same display
+  name (via mailmap.edn), only one entry is shown."
+  [db source-name source-cfg]
   (when source-name
-    (let [tenures  (get-tenures db source-name)
-          lead     (lead-maintainer tenures)
-          names    (merge (participant-names-for-source db source-name)
-                          (load-mailmap))
-          ;; Sort: lead first, then alphabetical by email (case-insensitive).
-          sort-key (fn [{:keys [email to]}]
-                     [(if (and (nil? to) (= email lead)) 0 1)
-                      (str/lower-case (or email ""))])
-          entries  (->> (sort-by sort-key tenures)
-                        (map (fn [{:keys [email from to]}]
-                               (let [display (or (get names (some-> email str/lower-case)) email)
-                                     dates   (cond
-                                               (and from to)
-                                               [:small (str "(" (format-date-iso from) " -- " (format-date-iso to) ")")]
-                                               from
-                                               [:small (str "(since " (format-date-iso from) ")")]
-                                               to
-                                               [:small (str "(until " (format-date-iso to) ")")])
-                                     badge   (when (and (nil? to) (= email lead))
-                                               [:small [:em "(lead)"]])]
-                                 [:li display
-                                  (when dates (list " " dates))
-                                  (when badge (list " " badge))])))
-                        distinct)]
+    (let [names   (merge (participant-names-for-source db source-name)
+                         (load-mailmap))
+          entries (->> (periods/current-maintainers source-cfg)
+                       (map-indexed (fn [i email]
+                                      [:li (get names email email)
+                                       (when (zero? i)
+                                         (list " " [:small [:em "(lead)"]]))]))
+                       distinct)]
       (when (seq entries)
         (list [:h2#maintainers "Maintainers"]
               [:ul entries])))))
@@ -433,7 +417,7 @@
         ;; slurp or rendering throws (same pattern as the other scripts).
         html        (try
                       (let [db          (d/db conn)
-                            sections    (list (maintainers-section db source-name)
+                            sections    (list (maintainers-section db source-name source-cfg)
                                               (configuration-section config source-name))
                             org-text    (-> (slurp "resources/docs-tpl.org")
                                             (substitute-version (bone-version))

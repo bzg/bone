@@ -7,9 +7,8 @@
 /BONE/ is an email-driven report tracker.  A /report/ is an email that
 BONE classifies by its subject label (bug, patch, feature request,
 announcement); later emails in the thread update its state through a
-small fixed vocabulary of commands.  Maintainers manage roles by
-email too.  BONE exposes the data as an HTML site and JSON, Org and
-RSS feeds.
+small fixed vocabulary of commands.  BONE exposes the data as an
+HTML site and JSON, Org and RSS feeds.
 
 * Example
 
@@ -316,37 +315,24 @@ includes any announcement with ICS content whatever its topic.
 
 ** Managing roles and permissions
 
-Report commands need no permission (see [[#commands][Commands]]); only
-role controls require one:
+Report commands need no permission (see [[#commands][Commands]]).  Maintainer
+status only matters for the report types listed in =:restricted-types=
+(announcements, releases and changes by default) and for the commands
+a =:scope= override reserves to maintainers.
 
-- Each source has exactly one lead maintainer: the first entry of its
-  =:maintainers= vector in =config.edn=.
-- Any maintainer can promote a user to maintainer.
-- Only the lead maintainer can demote a maintainer back to user.
-- Nobody can remove the lead, not even the lead: to change it, edit
-  =config.edn= and redeploy.
+Maintainers are configuration: the =:maintainers= vector of the source
+in =config.edn=.  To add or remove one, edit the vector; BONE re-reads
+the configuration at each run, and on each reconnection in watch mode.
+The first entry is the /lead/, a display convention: =docs.html= and
+=meta.json= flag it, and =bb test-smtp= writes to it.
 
-Write to the source's public channel, with a bare address or the
-=Display Name <addr>= form:
+When the list changed over time, declare [[#source-periods][source periods]]: BONE checks
+each email against the maintainers of its date, so a fresh deployment
+replays past emails with the maintainers of their time.
 
-#+begin_example
-Add maintainer: dev@example.com        (any maintainer)
-Remove maintainer: dev@example.com     (lead maintainer only)
-#+end_example
-
-#+begin_example
-Add maintainer: Dev User <dev@example.com>
-#+end_example
-
-State-changing actions (commands and role controls) must go through
-the source's public channel -- mailing list or alias -- so every BONE
-instance on the same source sees the same state.
-
-Each =Add= / =Remove= opens or closes a /tenure/, a =[from, to)=
-interval during which someone held maintainer status.  BONE exports
-the full history (active and closed) to =meta.json= and shows it in
-=docs.html=, so a fresh deployment replays past commands with the
-maintainers of their time.
+State-changing actions must go through the source's public channel --
+mailing list or alias -- so every BONE instance on the same source
+sees the same state.
 
 * Report types
 
@@ -550,8 +536,7 @@ The same table lives in the code, as =patch-closure-effects= in
 
 Report commands are open to everyone by default; per-command =:scope=
 overrides in =config.edn= can restrict them to =:maintainer= (or
-=:setter-or-maintainer= for retraction commands).  Role controls
-always require maintainer rights.
+=:setter-or-maintainer= for retraction commands).
 
 *** The six patterns
 
@@ -634,16 +619,6 @@ report's life:
 
 Sent to a patch-series cover letter, these two relations stay on the
 cover (see [[#cover-letter-commands][Cover letter commands]]).
-
-** All controls
-
-A /control/ manages a role; you must send it through the source's
-public channel.
-
-| ID   | Syntax / Words               | Permission      | Channel |
-|------+------------------------------+-----------------+---------|
-| role | =Add maintainer: addr@host=    | maintainer      | public  |
-| role | =Remove maintainer: addr@host= | lead maintainer | public  |
 
 * Exploring reports
 
@@ -920,11 +895,9 @@ upstream MTA must filter forged mail.  Hence:
   =From:=.  A forgery can vandalise a report, with bounded damage:
   anyone can retract any update by command, and the audit trail keeps
   the offending message-id.
-- =Add maintainer= / =Remove maintainer= require a maintainer (or lead)
-  issuer; nobody can remove the lead.  Announcements, releases and
-  changes require maintainer status (unless =:restricted-types= says
-  otherwise).  These checks are only as strong as the upstream
-  filtering.
+- Announcements, releases and changes require maintainer status
+  (unless =:restricted-types= says otherwise).  This check is only as
+  strong as the upstream filtering.
 
 We recommend this posture:
 
@@ -980,7 +953,7 @@ the first match wins.
 |------------------------+---------------------------------------------------------------------------------------------------|
 | =:name=                  | Source identifier (required)                                                                      |
 | =:list= / =:alias= / =:to=   | Exactly one: source type and header to match                                                      |
-| =:maintainers=           | Initial maintainers, e.g. =["dev@example.org"]=; the first is lead ([[#managing-roles-and-permissions][Managing roles and permissions]]) |
+| =:maintainers=           | Maintainers, e.g. =["dev@example.org"]=; the first is lead ([[#managing-roles-and-permissions][Managing roles and permissions]])         |
 | =:list-archive=          | URL of the list archive (shown in HTML reports)                                                   |
 | =:archive-format-string= | URL template linking each exported report to its archived email (see below)                       |
 | =:base-url=              | Base URL serving this source's public directory (absolute RSS autodiscovery links)                |
@@ -1059,14 +1032,9 @@ These rules apply:
   past), only the /last/ may omit =:end= (still active).
 - =bb test-config= rejects gaps, overlaps, non-ISO dates and a =:start=
   not strictly before =:end=.
-- At startup, /sync/ recomputes maintainer tenure at each boundary: it
-  adds declared maintainers missing there, and closes previously-active
-  maintainers absent from the list declared at the boundary's =:start=.
-- =Add/Remove maintainer:= controls in emails still mutate tenures in
-  real time /between/ boundaries.
-- Sync is /idempotent/: re-running on an existing DB never duplicates
-  tenures nor reinstates maintainers that a past mail control closed.
-  To replay from scratch, run =clj -M:run -- --fresh= (see
+- An email dated outside every period gets the source-level values.
+- Periods apply to emails as they are digested: to apply an edited
+  period to past emails, run =clj -M:run -- --fresh= (see
   [[#rebuilding-history][Rebuilding history]]).
 
 ** Report expiry
@@ -1269,7 +1237,7 @@ Each entry is a map with at least one of =:words=, =:scope=,
 - =:report-types= replaces the command's default report types (absent
   => registry default).
 - You can override any trigger or annotation listed in
-  [[#all-commands][All commands]], but not role controls.
+  [[#all-commands][All commands]].
 
 The precedence order is per-source =:commands= > global =:commands= >
 built-in defaults.
@@ -1284,10 +1252,8 @@ requires the prefix, avoiding false positives on common words
 : !Closed.
 : !Not acked.
 : !Deadline: 2026-06-01
-: !Add maintainer: a@b.c
 
-Every command and role control takes the prefix; votes (=+1=, =-1=)
-never do.
+Every command takes the prefix; votes (=+1=, =-1=) never do.
 
 You can set it globally or per source (per-source wins):
 

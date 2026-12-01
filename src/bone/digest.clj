@@ -18,7 +18,6 @@
             [bone.commands :as commands]
             [bone.periods :as periods]
             [bone.relations :as rel]
-            [bone.roles :as roles]
             [bone.series :as series])
   (:import [java.util Date]))
 
@@ -520,14 +519,26 @@
 ;; Single-email processing -- pure decisions
 ;; ---------------------------------------------------------------------------
 
+(def ^:private default-restricted-types #{:announcement :release :change})
+
+(defn can-create-report?
+  "True iff `from-addr` may create this report type on the source
+  configured by `source-cfg` (resolved at the email's date).  Types in
+  :restricted-types require maintainer status, the others are open.
+  Default restricted set: #{:announcement :release :change}; an
+  explicit empty set opens every type to any sender."
+  [source-cfg from-addr report-info]
+  (or (not (contains? (get source-cfg :restricted-types default-restricted-types)
+                      (:type report-info)))
+      (common/maintainer? source-cfg from-addr)))
+
 (defn creation-decision
   "Decide whether to create a report.  Returns :create, :denied-channel,
   :denied-role, or nil (no report detected or already exists)."
-  [report-info from-addr via-channel? rroles email source-cfg already-exists?]
+  [report-info from-addr via-channel? source-cfg already-exists?]
   (when (and report-info (not already-exists?))
     (let [permitted? (and from-addr via-channel?
-                         (roles/can-create-report? rroles from-addr report-info
-                                                   email source-cfg))]
+                         (can-create-report? source-cfg from-addr report-info))]
       (cond
         permitted?          :create
         (not via-channel?)  :denied-channel
@@ -557,21 +568,11 @@
 ;; Single-email processing -- effectful phases
 ;; ---------------------------------------------------------------------------
 
-(defn- apply-controls!
-  "Apply role controls from the email body."
-  [conn rroles source-name source-cfg from-addr email via-channel?]
-  (let [body-text (common/email-body-text email)
-        src-cmds  (commands/build-source-commands source-cfg)
-        strict?   (:strict-syntax? src-cmds)]
-    (when (and from-addr body-text via-channel?)
-      (roles/apply-role-controls! conn rroles source-name from-addr
-                                  body-text (:email/date-sent email) strict?))))
-
 (defn- record-creation-denial!
   "Record a denied report-creation attempt.  No :report-eid (the report
   wasn't created): the subject rides in the command text so the
-  notification can show it.  Audience :maintainers so the lead sees
-  the attempt."
+  notification can show it.  Audience :maintainers so they see the
+  attempt."
   [conn source-name from-addr email report-info reason]
   (when from-addr
     (commands/record-failure!
@@ -595,11 +596,11 @@
   Returns [report-eid report-info] or [nil report-info].
   `replay?` is true when a pending email is processed again: the
   denial was recorded on arrival and must not be recorded twice."
-  [conn eid message-id email from-addr source-name source-cfg via-channel? rroles replay?]
+  [conn eid message-id email from-addr source-name source-cfg via-channel? replay?]
   (let [subj-patterns (detect/resolve-labels source-cfg)
         allowed-types (:report-types source-cfg)
         report-info   (detect/detect-report email subj-patterns allowed-types)
-        decision      (creation-decision report-info from-addr via-channel? rroles email
+        decision      (creation-decision report-info from-addr via-channel?
                                          source-cfg (report-exists? (d/db conn) message-id))]
     (case decision
       :create
@@ -639,19 +640,11 @@
   ;; state-changed-at.
   (tracking/bump-report-updated! conn parent-eids false))
 
-(defn- rids->type+source
-  "Pull `[report-type source-name]` for each report eid.  Returns a
-  map {rid [type src]}; rids with no report-type are absent."
+(defn- report-types
+  "Map {rid report-type} for the report eids `rids`."
   [db rids]
-  (reduce (fn [m [r t s]] (assoc m r [t s]))
-          {}
-          (d/q '[:find ?r ?t ?src
-                 :in $ [?r ...]
-                 :where
-                 [?r :report/type ?t]
-                 [?r :report/email ?e]
-                 [?e :email/source ?src]]
-               db rids)))
+  (into {} (d/q '[:find ?r ?t :in $ [?r ...] :where [?r :report/type ?t]]
+                db rids)))
 
 (defn- cover-letter-patches
   "If `rid` is the cover-letter report of a series, return the other
@@ -669,31 +662,19 @@
               [(not= ?r ?rid)]]
             db rid)))
 
-(defn- roles-by-source
-  "Tenures per source for the sources appearing in `info` (a map of
-  rid -> [type source]).  Reports from another source must be checked
-  against that source's roles, not the current email's."
-  [db info]
-  (into {}
-        (map (fn [s] [s (roles/get-tenures db s)]))
-        (into #{} (keep (fn [[_ [_t s]]] s)) info)))
-
 (defn- broadcast-cover-commands!
   "When `rid` is a series cover letter, apply the email's commands to
   every patch of the series (filter :no-cross-refs: broadcasting
   Supersedes:/Related-to: would pose N redundant edges; triggers
   propagate so the series shares the cover's state)."
-  [conn email source-map rroles delivery rid]
+  [conn email source-map delivery rid]
   (when-let [patches (cover-letter-patches (d/db conn) rid)]
-    (let [db         (d/db conn)
-          info       (rids->type+source db patches)
-          src->roles (roles-by-source db info)]
+    (let [types (report-types (d/db conn) patches)]
       (doseq [patch-rid patches
-              :let [[ptype psrc] (get info patch-rid)]
+              :let [ptype (get types patch-rid)]
               :when ptype]
-        (let [proles (or (get src->roles psrc) rroles)]
-          (commands/apply-commands! conn patch-rid ptype email source-map
-                                    proles delivery :no-cross-refs))))))
+        (commands/apply-commands! conn patch-rid ptype email source-map
+                                  delivery :no-cross-refs)))))
 
 (defn- supersession-heads
   "Open successors of a report closed as :superseded, following the
@@ -728,35 +709,33 @@
       heads)))
 
 (defn- apply-commands-on-nearest!
-  "Apply commands to the nearest reports of a reply (roles refreshed
-  per source), record the author as participant on any match, and
+  "Apply commands to the nearest reports of a reply, record the
+  author as participant on any match, and
   broadcast cover-letter commands to their series.  `line-filter` is
   forwarded to `apply-commands!`.  Reports auto-superseded since the
   reply's branch forked (a revision may live on a sibling branch) are
   expanded with the open heads of their supersession chain, so the
   commands also reach the live submission."
-  [conn email from-addr source-name rroles source-map delivery nearest-eids line-filter]
+  [conn email from-addr source-name source-map delivery nearest-eids line-filter]
   (let [db       (d/db conn)
         nearest-eids (into (vec nearest-eids)
                            (comp (mapcat #(supersession-heads db %))
                                  (distinct)
                                  (remove (set nearest-eids)))
                            nearest-eids)
-        info     (rids->type+source db nearest-eids)
-        src->roles (roles-by-source db info)
+        types    (report-types db nearest-eids)
         any-cmd? (reduce (fn [acc rid]
-                           (if-let [[rtype rsrc] (get info rid)]
-                             (let [r (or (get src->roles rsrc) rroles)]
-                               (if (commands/apply-commands! conn rid rtype email source-map
-                                                             r delivery line-filter)
-                                 true acc))
+                           (if-let [rtype (get types rid)]
+                             (if (commands/apply-commands! conn rid rtype email source-map
+                                                           delivery line-filter)
+                               true acc)
                              acc))
                          false nearest-eids)]
     (when any-cmd?
       (ensure-participant! conn source-name from-addr
                            (:email/author-name email) (:email/date-sent email)))
     (doseq [rid nearest-eids]
-      (broadcast-cover-commands! conn email source-map rroles delivery rid))))
+      (broadcast-cover-commands! conn email source-map delivery rid))))
 
 (defn- nearest-root-report
   "Walk `email`'s ancestor mids nearest-first; eid of the first one
@@ -901,24 +880,24 @@
     Related-to:) land on the *new* report; everything else still flows
     to the thread parent."
   [conn email report-eid report-type nearest-eids from-addr
-   source-name source-map rroles delivery]
+   source-name source-map delivery]
   (let [creates-report? (some? report-eid)
         has-parents?    (seq nearest-eids)]
     (cond
       (and creates-report? has-parents?)
       (do (commands/apply-commands! conn report-eid report-type
-                                    email source-map rroles delivery
+                                    email source-map delivery
                                     :carrier-only)
-          (apply-commands-on-nearest! conn email from-addr source-name rroles
+          (apply-commands-on-nearest! conn email from-addr source-name
                                       source-map delivery nearest-eids
                                       :no-carrier))
 
       creates-report?
       (commands/apply-commands! conn report-eid report-type
-                                email source-map rroles delivery nil)
+                                email source-map delivery nil)
 
       has-parents?
-      (apply-commands-on-nearest! conn email from-addr source-name rroles
+      (apply-commands-on-nearest! conn email from-addr source-name
                                   source-map delivery nearest-eids nil))))
 
 (defn- mark-digested-and-rescue!
@@ -961,11 +940,11 @@
 (defn- process-anchored!
   "Phases 3-4 of an email whose thread is anchored: threading,
   commands, post-creation hooks, then the digested stamp and the
-  rescue of pending siblings.  `ctx` is what Phases 1-2 of
+  rescue of pending siblings.  `ctx` is what Phase 2 of
   `process-email!` established: :email, :source-name, :delivery,
-  :via-channel?, :rroles, :report-eid, :report-info, :was-pending?."
+  :via-channel?, :report-eid, :report-info, :was-pending?."
   [conn source-map sources
-   {:keys [email source-name delivery via-channel? rroles report-eid report-info
+   {:keys [email source-name delivery via-channel? report-eid report-info
            was-pending?]}]
   (let [db         (d/db conn)
         eid        (:db/id email)
@@ -985,7 +964,7 @@
         (attach-as-descendant! conn eid email from-addr parent-eids))
       (dispatch-commands! conn email report-eid (:type report-info)
                           nearest-eids from-addr source-name source-map
-                          rroles delivery)
+                          delivery)
       ;; Pure replies only: an email that created a report (e.g. a
       ;; patch) must not leak its own trailers onto its thread parents.
       (when (nil? report-eid)
@@ -1019,30 +998,23 @@
        (let [source-cfg   (when-let [cfg (get source-map source-name)]
                             (periods/source-cfg-at-date cfg (:email/date-sent email)))
              via-channel? (common/sent-via-source-channel? delivery source-cfg)
-             rroles       (roles/get-tenures (d/db conn) source-name)]
-         ;; Phase 1: apply controls (may mutate roles).  Phases 1-2 run
-         ;; before the pending check, so a pending email already went
-         ;; through them on arrival: replaying the controls would record
-         ;; their denials a second time.
-         (when-not was-pending?
-           (apply-controls! conn rroles source-name source-cfg from-addr email via-channel?))
-         ;; Phase 2: detect and maybe create report (re-fetch roles after controls)
-         (let [rroles (roles/get-tenures (d/db conn) source-name)
-               [report-eid report-info]
-               (maybe-create-report! conn eid message-id email from-addr
-                                     source-name source-cfg via-channel? rroles
-                                     was-pending?)]
-           (if (or force-thread? (thread-anchorable? (d/db conn) email))
-             (process-anchored! conn source-map sources
-                                {:email        email
-                                 :source-name  source-name
-                                 :delivery     delivery
-                                 :via-channel? via-channel?
-                                 :rroles       rroles
-                                 :report-eid   report-eid
-                                 :report-info  report-info
-                                 :was-pending? was-pending?})
-             (defer-pending! conn source-map sources email opts))))))))
+             ;; Phase 2: detect and maybe create report.  It runs before
+             ;; the pending check, so a pending email already went
+             ;; through it on arrival (hence `was-pending?` as replay).
+             [report-eid report-info]
+             (maybe-create-report! conn eid message-id email from-addr
+                                   source-name source-cfg via-channel?
+                                   was-pending?)]
+         (if (or force-thread? (thread-anchorable? (d/db conn) email))
+           (process-anchored! conn source-map sources
+                              {:email        email
+                               :source-name  source-name
+                               :delivery     delivery
+                               :via-channel? via-channel?
+                               :report-eid   report-eid
+                               :report-info  report-info
+                               :was-pending? was-pending?})
+           (defer-pending! conn source-map sources email opts)))))))
 
 ;; Message-ids being digested, so that two watch threads never digest
 ;; one email at once (:owned).  A pending email found owned is not

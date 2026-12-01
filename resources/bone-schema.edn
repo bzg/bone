@@ -239,35 +239,5 @@
  :participant/email             {:db/valueType :db.type/string}
  :participant/name              {:db/valueType :db.type/string}
  :participant/since             {:db/valueType :db.type/instant}
- :participant/contributor-since {:db/valueType :db.type/instant}  ;; non-nil = submitted code
-
- ;; --- Per-source maintainer tenures ---
- ;; Each entity represents one contiguous period during which a given
- ;; address held maintainer status on a given source. Multiple tenures
- ;; can exist for the same (source, email) if a maintainer was removed
- ;; and re-added over time.
- ;;
- ;; :maint-tenure/from absent = active since the beginning of time
- ;;   (used for tenures seeded from a source without :periods, or from
- ;;   the first :periods entry that omits :start).
- ;; :maint-tenure/to   absent = tenure is currently active.
- ;; :maint-tenure/order encodes the index within a period's :maintainers
- ;;   vector at the time the tenure was opened (used only as a tie-break
- ;;   when computing the lead maintainer). Absent for tenures opened at
- ;;   runtime via "Add maintainer:" directives.
- ;;
- ;; Config :periods sync at each boundary:
- ;;   - declared maintainers missing at the boundary are opened with
- ;;     :from = period :start (nil for the first unbounded-past period);
- ;;   - active tenures absent from the declared list are closed with
- ;;     :to = period :start (skipped with a warning when :start is nil).
- ;;
- ;; The "lead maintainer" for a source is the currently-active tenure
- ;; (no :to) with the earliest :from (absent sorts first), tie-broken
- ;; by :order, then by email lexicographic order. The lead is the only
- ;; one allowed to remove maintainers and cannot remove themselves.
- :maint-tenure/source {:db/valueType :db.type/string}
- :maint-tenure/email  {:db/valueType :db.type/string}
- :maint-tenure/from   {:db/valueType :db.type/instant}
- :maint-tenure/to     {:db/valueType :db.type/instant}
- :maint-tenure/order  {:db/valueType :db.type/long}}
+ ;; non-nil = submitted code
+ :participant/contributor-since {:db/valueType :db.type/instant}}

@@ -590,53 +590,24 @@
     (if (nil? v) true (boolean v))))
 
 ;; ---------------------------------------------------------------------------
-;; Maintainer tenures (pure -- operate on a seq of tenure maps, no DB access)
+;; Maintainers
 ;; ---------------------------------------------------------------------------
 ;;
-;; A "tenure" is a map {:email str :from Date|nil :to Date|nil :order long|nil}
-;; representing one contiguous period during which an address held maintainer
-;; status on a source. :from nil = active since the beginning of time.
-;; :to nil = the tenure is currently active. :order encodes the config order
-;; used as a tie-break when computing the lead maintainer.
+;; Maintainers are configuration: the :maintainers vector of a source,
+;; possibly overridden per period (bone.periods).  The first entry is
+;; the lead, a display convention only.
 
-(defn- tenure-sort-key [t]
-  [(if-let [^Date f (:from t)] (.getTime f) 0)
-   (or (:order t) Long/MAX_VALUE)
-   (str/lower-case (or (:email t) ""))])
-
-(defn lead-maintainer
-  "Return the lower-cased email of the lead maintainer -- the active tenure
-  with the earliest :from (nil sorts first), tie-broken by :order then email.
-  Returns nil if no active tenure."
-  [tenures]
-  (:email (first (sort-by tenure-sort-key (filter #(nil? (:to %)) tenures)))))
-
-(defn lead-maintainer?
-  "True if addr is the current lead maintainer for this source."
-  [tenures addr]
-  (and addr
-       (when-let [lead (lead-maintainer tenures)]
-         (= (str/lower-case addr) lead))))
+(defn maintainers
+  "Lower-cased, deduplicated maintainer addresses of `source-cfg`, in
+  config order (lead first).  For a past date, resolve `source-cfg`
+  with `bone.periods/source-cfg-at-date` first."
+  [source-cfg]
+  (into [] (comp (map str/lower-case) (distinct)) (:maintainers source-cfg)))
 
 (defn maintainer?
-  "True if `addr` has maintainer status.  2-arity: any active tenure;
-  3-arity: tenure covering `as-of` (nil bounds = unbounded).  A nil
-  `as-of` falls back to the 2-arity for emails missing a Date header."
-  ([tenures addr]
-   (and addr
-        (let [a (str/lower-case addr)]
-          (boolean (some #(and (= a (:email %)) (nil? (:to %))) tenures)))))
-  ([tenures addr as-of]
-   (if (nil? as-of)
-     (maintainer? tenures addr)
-     (and addr
-          (let [a (str/lower-case addr)]
-            (boolean
-             (some (fn [{:keys [email from to]}]
-                     (and (= a email)
-                          (or (nil? from) (not (.before ^Date as-of ^Date from)))
-                          (or (nil? to)   (.before ^Date as-of ^Date to))))
-                   tenures)))))))
+  "True if `addr` is a maintainer in `source-cfg` (case-insensitive)."
+  [source-cfg addr]
+  (boolean (and addr (some #{(str/lower-case addr)} (maintainers source-cfg)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Report scoring
@@ -645,21 +616,3 @@
 (defn report-priority [report]
   (+ (if (:report/urgent report) 2 0)
      (if (:report/important report) 1 0)))
-
-;; ---------------------------------------------------------------------------
-;; Tenure pull pattern
-;; ---------------------------------------------------------------------------
-
-;; Pull pattern for maintainer tenures. Shared between JVM (roles.clj) and
-;; bb (scripts/bone/common_bb.clj) so both sides consume the same attribute list.
-(def tenure-pull-pattern
-  '[:db/id :maint-tenure/email :maint-tenure/from :maint-tenure/to :maint-tenure/order])
-
-(defn tenure-map
-  "Convert a raw Datalevin pull result into a tenure map."
-  [m]
-  {:eid   (:db/id m)
-   :email (:maint-tenure/email m)
-   :from  (:maint-tenure/from m)
-   :to    (:maint-tenure/to m)
-   :order (:maint-tenure/order m)})

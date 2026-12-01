@@ -2,7 +2,7 @@
   "Integration tests for bone.digest.
   Creates a temporary Datalevin DB, inserts test emails, processes them
   via bone.digest/process-email!, and verifies reports, commands,
-  threading, votes, roles, and permissions.
+  threading, votes, and permissions.
 
   Ported from test/bone-digest-test.clj (bb version)."
   (:require [clojure.edn :as edn]
@@ -13,7 +13,6 @@
             [bone.common :as common]
             [bone.lookup :as lookup]
             [bone.digest :as digest]
-            [bone.roles :as roles]
             [bone.tracking :as tracking]
             [bone.test-helpers :as th]))
 
@@ -122,13 +121,13 @@
 ;; Fixture data
 ;; ---------------------------------------------------------------------------
 
-(def source-map {"direct"      {:admin "admin@test.org"
+(def source-map {"direct"      {:maintainers ["admin@test.org" "maint@test.org"]
                                 :source-type :mailbox
                                 :to "direct@test.org"}
-                 "public-list" {:admin "admin@test.org"
+                 "public-list" {:maintainers ["admin@test.org" "maint@test.org"]
                                 :source-type :mailing-list
                                 :list "list.test.org"}
-                 "no-triggers" {:admin "admin@test.org"
+                 "no-triggers" {:maintainers ["admin@test.org" "maint@test.org"]
                                 :source-type :mailbox
                                 :to "no-triggers@test.org"
                                 :patch-triggers? false}})
@@ -148,22 +147,6 @@
 (defn- setup-db! []
   (let [db-path (str "/tmp/bone-test-" (System/currentTimeMillis))
         conn    (d/get-conn db-path common/bone-schema)]
-    ;; Seed an initial open tenure (from = nil, order = 0) making
-    ;; admin@test.org the lead maintainer on both sources.
-    (d/transact! conn [{:maint-tenure/source "direct"
-                        :maint-tenure/email  "admin@test.org"
-                        :maint-tenure/order  0}
-                       {:maint-tenure/source "public-list"
-                        :maint-tenure/email  "admin@test.org"
-                        :maint-tenure/order  0}
-                       {:maint-tenure/source "no-triggers"
-                        :maint-tenure/email  "admin@test.org"
-                        :maint-tenure/order  0}])
-    ;; Insert test emails. Fixtures only set :email/from-address /
-    ;; :email/from-name; mirror them into :email/author-* (the cleaned
-    ;; identity attrs that downstream code reads) so the fixtures stay
-    ;; concise and a fixture explicitly setting :email/author-* (e.g.
-    ;; for a DMARC-munged scenario) overrides this default.
     ;; Stamp :email/source like the daemon does before the store
     ;; (digest/pre-classify-source): the source of the In-Reply-To
     ;; target wins over the headers.
@@ -217,12 +200,6 @@
     (try
       (process-all-emails! conn)
       (let [db (d/db conn)]
-
-        ;; --- Roles ---
-        (testing "Roles (final state)"
-          (let [ts (roles/get-tenures db "direct")]
-            (is (= "admin@test.org" (common/lead-maintainer ts)))
-            (is (common/maintainer? ts "maint@test.org"))))
 
         ;; --- Bug 02 lifecycle ---
         (testing "Bug 02 lifecycle"
@@ -335,10 +312,6 @@
             (is (= "refactor" (:report/topic-value r)))
             (is (= "2/3" (:report/patch-seq r)))))
 
-        ;; --- Email 29 role control via mailing list (now allowed) ---
-        (testing "Email 29 role control via mailing list"
-          (is (common/maintainer? (roles/get-tenures db "direct") "evil@hacker.org")))
-
         ;; --- Email 30 bug via list ---
         (testing "Email 30 bug via list"
           (is (= :bug (:report/type (get-report db "<30@test.org>")))))
@@ -441,19 +414,7 @@
             (is (some #(= "<40@test.org>" (:report/message-id %))
                       (all-related bug)))))
 
-        ;; --- Emails 41-42 add then remove maintainer ---
-        (testing "Emails 41-42 add then remove maintainer"
-          (is (not (common/maintainer? (roles/get-tenures db "direct") "maint2@test.org"))))
-
         ;; --- Email 44 unignore (Ignore mechanism removed) ---
-
-        ;; --- Email 45 maintainer adds peer ---
-        (testing "Email 45 maintainer adds peer"
-          (is (common/maintainer? (roles/get-tenures db "direct") "maint3@test.org")))
-
-        ;; --- Email 47 user can't add maintainer ---
-        (testing "Email 47 user can't add maintainer"
-          (is (not (common/maintainer? (roles/get-tenures db "direct") "user@test.org"))))
 
         ;; --- Emails 48-49 command with semicolon ---
         (testing "Emails 48-49 command with semicolon"
@@ -3122,3 +3083,41 @@
       (finally
         (release-mid-ownership! m1)
         (release-mid-ownership! m2)))))
+
+;; ---------------------------------------------------------------------------
+;; can-create-report? -- :restricted-types
+;; ---------------------------------------------------------------------------
+
+(defn- can-create? [source-cfg from-addr rtype]
+  (digest/can-create-report? source-cfg from-addr {:type rtype}))
+
+(deftest can-create-report-defaults
+  (testing "Default restricted set covers announcement/release/change"
+    (is (false? (can-create? {} "user@x.org" :announcement)))
+    (is (false? (can-create? {} "user@x.org" :release)))
+    (is (false? (can-create? {} "user@x.org" :change))))
+  (testing "Other types pass by default"
+    (is (true? (can-create? {} "user@x.org" :bug)))
+    (is (true? (can-create? {} "user@x.org" :patch)))
+    (is (true? (can-create? {} "user@x.org" :request)))))
+
+(deftest can-create-report-empty-set-opens-everything
+  (testing ":restricted-types #{} lets any sender create any type"
+    (let [cfg {:restricted-types #{}}]
+      (doseq [rtype [:bug :patch :request :announcement :release :change]]
+        (is (true? (can-create? cfg "user@x.org" rtype))
+            (str rtype " is open with empty :restricted-types"))))))
+
+(deftest can-create-report-custom-set
+  (testing "Custom restricted set restricts and opens types as declared"
+    (let [cfg {:restricted-types #{:bug}}]
+      (is (false? (can-create? cfg "user@x.org" :bug))
+          ":bug is now restricted")
+      (is (true? (can-create? cfg "user@x.org" :announcement))
+          ":announcement is now open"))))
+
+(deftest can-create-report-maintainer-always-passes
+  (testing "A maintainer can create any restricted type"
+    (is (true? (can-create? {:maintainers ["lead@x.org"]} "Lead@x.org" :announcement)))
+    (is (true? (can-create? {:maintainers ["lead@x.org"] :restricted-types #{:bug}}
+                            "lead@x.org" :bug)))))

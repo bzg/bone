@@ -23,8 +23,7 @@
 ;; address that set the attribute, plus any maintainer; only for unset
 ;; commands with a recoverable setter).  No default entry uses the last
 ;; two anymore; sources can tighten per command via config.edn
-;; `:commands {<cmd-id> {:scope ...}}`.  Role controls (Add
-;; maintainer:) are gated separately, in bone.roles.
+;; `:commands {<cmd-id> {:scope ...}}`.
 ;; ---------------------------------------------------------------------------
 
 (def commands

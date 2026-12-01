@@ -15,7 +15,6 @@
             [bone.digest :as digest]
             [bone.expire :as expire]
             [bone.periods :as periods]
-            [bone.roles :as roles]
             [datalevin.core :as d]
             [mailseq :as mailseq]
             [clojure.string :as str]
@@ -603,16 +602,15 @@
                       {:errors (vec errs)})))))
 
 (defn- load-context
-  "Re-read config, seed maintainers into tenures, return source-map+sources.
-  Called once in batch mode, on every reconnect in watch mode (so
-  config edits take effect without restart).  Idempotent."
-  [db-conn config-path]
+  "Re-read config, return source-map+sources.  Called once in batch
+  mode, on every reconnect in watch mode (so config edits take effect
+  without restart)."
+  [config-path]
   (let [config (config/load-config config-path)]
     (when-not config
       (throw (ex-info (str "Config file not found: " config-path)
                       {:config-path config-path})))
     (validate-source-periods! config)
-    (roles/sync-all-sources! db-conn config)
     {:source-map (config/build-source-map config)
      :sources    (or (:sources config) [])}))
 
@@ -649,7 +647,7 @@
             ;; config.edn (edn/read-string throws) or a bad :fetch value
             ;; must back off and retry, not kill this watch loop for good.
             setup (try
-                    (let [{:keys [source-map sources]} (load-context db-conn config-path)
+                    (let [{:keys [source-map sources]} (load-context config-path)
                           {:keys [mailbox-cfg mailbox-name folder mailbox-type
                                   fetch-opts ingest-opts]}
                           (live-run-opts mailbox-cfg ingest-cfg cli-fetch-map config-path)
@@ -705,7 +703,7 @@
     (Thread/sleep ^long expire-tick-ms)
     (when-not (shutting-down?)
       (try
-        (let [{:keys [source-map sources]} (load-context db-conn config-path)]
+        (let [{:keys [source-map sources]} (load-context config-path)]
           (maybe-expire! db-conn source-map sources))
         (catch Exception e
           (log/error e "Scheduled expire failed:" (blog/exception-msg e)))))))
@@ -778,7 +776,7 @@
   calls System/exit itself: -main must first release the shutdown
   hook, which waits for the batch to be over."
   [mailboxes db-conn ingest-cfg cli-fetch-map config-path]
-  (let [{:keys [source-map sources]} (load-context db-conn config-path)
+  (let [{:keys [source-map sources]} (load-context config-path)
         results (doall
                  (for [mb mailboxes
                        :while (not (shutting-down?))]

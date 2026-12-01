@@ -98,9 +98,9 @@
 (s/def :source/notifications (s/keys :req-un [:source-notif/enabled]))
 
 ;; Per-source maintainers (optional) -- plain list of email strings.
-;; The first entry is the lead. "Add/Remove maintainer:" directives
-;; mutate the live tenure history at runtime; for historical evolution,
-;; use :periods (defined further down, after ::commands-map / ::labels).
+;; The first entry is the lead (a display convention).  For historical
+;; evolution, use :periods (defined further down, after ::commands-map
+;; / ::labels).
 (s/def :source/maintainers (s/coll-of ::email :kind vector? :min-count 1))
 
 (s/def ::source

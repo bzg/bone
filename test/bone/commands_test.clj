@@ -9,8 +9,7 @@
     - accepted only with `!` prefix in :strict mode"
   (:require [clojure.test :refer [deftest is testing]]
             [bone.commands :as commands]
-            [bone.common :as common]
-            [bone.roles :as roles]))
+            [bone.common :as common]))
 
 (defn- src-cmds [strict?]
   (commands/build-source-commands
@@ -105,18 +104,6 @@
   (testing "Not supersedes"
     (is (empty? (detect-with true "Not supersedes: <msg@example.com>\n")))
     (is (seq    (detect-with true "!Not supersedes: <msg@example.com>\n")))))
-
-;; ---------------------------------------------------------------------------
-;; Role directives (Add/Remove maintainer) via pure parse-role-controls
-;; ---------------------------------------------------------------------------
-
-(deftest role-loose-accepts-both-forms
-  (is (= 1 (count (roles/parse-role-controls "Add maintainer: a@b.com" false))))
-  (is (= 1 (count (roles/parse-role-controls "!Add maintainer: a@b.com" false)))))
-
-(deftest role-strict-rejects-bare-form
-  (is (= 0 (count (roles/parse-role-controls "Add maintainer: a@b.com" true))))
-  (is (= 1 (count (roles/parse-role-controls "!Add maintainer: a@b.com" true)))))
 
 ;; ---------------------------------------------------------------------------
 ;; build-source-commands shape

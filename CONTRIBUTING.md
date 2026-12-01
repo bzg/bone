@@ -26,7 +26,7 @@ scripts in `scripts/` are read-only.
 
 - **JVM daemon** (`clj -M:run`) -- Connects to an IMAP server or a
   local Maildir, fetches new emails since the last run, digests them
-  into reports, applies commands and roles, expires stale reports,
+  into reports, applies commands, expires stale reports,
   exits.  With `--watch`, the process stays running and reacts to
   IMAP IDLE or Maildir filesystem events.
 
@@ -46,7 +46,6 @@ scripts in `scripts/` are read-only.
 | `bone.detect`    | Report type detection from subject + attachments     |
 | `bone.commands`  | Commands (triggers, annotations) and votes           |
 | `bone.commands.registry` | Static command registry (JVM + bb)           |
-| `bone.roles`     | Permission checks and role management                |
 | `bone.relations` | Qualified relations between reports                  |
 | `bone.series`    | Patch series tracking                                |
 | `bone.expire`    | Periodic report expiry (runs inside the daemon)      |

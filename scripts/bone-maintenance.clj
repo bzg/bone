@@ -26,7 +26,8 @@
             [bone.common :refer [bone-schema]]
             [bone.config :refer [load-config db-path build-source-map]]
             [bone.export :refer [parse-cutoff-date format-date reason-labels]]
-            [bone.common-bb :refer [load-datalevin-pod! dq get-tenures]]))
+            [bone.periods :as periods]
+            [bone.common-bb :refer [load-datalevin-pod! dq]]))
 
 ;; ---------------------------------------------------------------------------
 ;; CLI parsing
@@ -93,16 +94,11 @@
                                    :vote/email])))))
 
 (defn- maintainer-addresses
-  "Union of all addresses that ever held maintainer status on any source,
-  including closed tenures -- these are still 'privileged' for the purpose
-  of orphan detection (we don't want to delete emails from a former
-  maintainer just because their tenure was closed)."
-  [db source-map]
-  (->> source-map
-       (mapcat (fn [[src-name _]]
-                 (keep :email (get-tenures db src-name))))
-       (map str/lower-case)
-       (into #{})))
+  "Union of all addresses declared maintainer on any source, at the
+  source level or in any period -- a former maintainer is still
+  'privileged' for the purpose of orphan detection."
+  [source-map]
+  (into #{} (mapcat periods/all-maintainers) (vals source-map)))
 
 (defn- all-emails
   "All email entities as {:eid :source :from :date :mid}.  :from is \"\"
@@ -139,7 +135,7 @@
   "Returns a seq of {:eid :source :from :date :mid} for orphan emails."
   [db source-map source-name cutoff-date]
   (let [protected   (report-referenced-eids db)
-        maintainers (maintainer-addresses db source-map)
+        maintainers (maintainer-addresses source-map)
         source-ok?  (if source-name
                       #(= (:source %) source-name)
                       (constantly true))

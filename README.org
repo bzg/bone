@@ -9,8 +9,7 @@ BONE is an email-driven report tracker -- see the [[docs/bone-manual.org#princip
 
 BONE monitors IMAP mailboxes and Maildirs, classifies incoming emails
 into sources by header matching, detects report types from subject
-tags, applies commands from email bodies, and manages roles per
-source.
+tags, and applies commands from email bodies.
 
 BONE reports can be read with other tools:
 

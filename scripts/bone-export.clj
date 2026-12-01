@@ -51,6 +51,7 @@
                                  bone-schema report-type-spec
                                  text-attachment? email-body-text]]
             [bone.config :refer [load-config db-path build-source-map]]
+            [bone.periods :as periods]
             [bone.export :refer [bone-format format-date parse-cutoff-date
                                  extract-bracketed-id-raw
                                  report-status report-descendant-count
@@ -61,7 +62,7 @@
                               extract-vevents extract-vtimezones
                               dedupe-vevents dedupe-vtimezones build-vcalendar]]
             [bone.common-bb :refer [load-datalevin-pod! all-reports dq dpull
-                                    fetch-attachment-data get-tenures tenures-snapshot
+                                    fetch-attachment-data
                                     get-last-modified changed-source-types-since
                                     new-source-types-since
                                     state-changed-source-types-since]]
@@ -140,17 +141,6 @@
                (let [f (io/file p)]
                  (and (.exists f) (> (.lastModified f) le))))
              shell-asset-files)))))
-
-(defn- maintainers-changed-since?
-  "True when a maintainer tenure for `source-name` opened or closed after
-  `since`.  docs.html lists maintainers, so such a change must rebuild it
-  even though no report's :report/updated-at moved."
-  [db source-name ^java.util.Date since]
-  (boolean
-   (some (fn [^java.util.Date dt] (.after dt since))
-         ;; An active tenure has no :to, an initial one no :from.
-         (keep identity
-               (mapcat (juxt :from :to) (get-tenures db source-name))))))
 
 (defn- preserve-shell!
   "When `regen?` is false, copy a previously-exported top-level file from
@@ -390,18 +380,10 @@
        (close-flag report)))
 
 (defn- build-maintainers
-  "Gather per-source currently-active maintainer sets from DB tenures.
+  "Current maintainers per source, from the config.
    Returns source-name -> #{maintainer-emails}."
-  [db source-map]
-  (into {}
-        (map (fn [source-name]
-               [source-name
-                (->> (get-tenures db source-name)
-                     (remove :to)
-                     (keep :email)
-                     (map str/lower-case)
-                     set)]))
-        (keys source-map)))
+  [source-map]
+  (update-vals source-map (comp set periods/current-maintainers)))
 
 (defn- build-author-names
   "Build a {lowercased-addr -> latest-known author-name} map by scanning
@@ -1514,7 +1496,6 @@
                                             (seq t-open)   (conj (str plural "-open.json"))
                                             (seq t-closed) (conj (str plural "-closed.json")))]
                                 f))))
-        tenures     (get-tenures (ctx-db) source-name)
         generated   (str (java.util.Date.))
         meta-data   (merge counts
                            {:bone-format   bone-format
@@ -1526,7 +1507,10 @@
                             ;; (KPIs + chart specs); the data.html shell reads
                             ;; this list to know what to fetch.
                             :stats-files   ["stats.json"]
-                            :maintainers   (tenures-snapshot tenures)}
+                            :maintainers   (vec (map-indexed
+                                                 (fn [i email] {:email email :lead? (zero? i)})
+                                                 (periods/current-maintainers
+                                                  (get source-map source-name))))}
                           (source-metadata source-name source-map))]
     (spit (str reports-dir "/meta.json")
           (json/generate-string meta-data {:pretty true}))
@@ -1713,16 +1697,19 @@
         ;; the new shells are rebuilt -- even with no report activity, which
         ;; would otherwise skip the run and leave the old HTML in place.
         shell-changed?  (shell-assets-changed? last-export)
-        ;; --closed-retention and :awaiting-delay depend on the clock,
+        ;; --closed-retention, :awaiting-delay and per-period
+        ;; :maintainers (who is a maintainer today) depend on the clock,
         ;; not on DB transactions: reports cross those thresholds with
-        ;; no tx to re-trigger their export.  When either is configured,
+        ;; no tx to re-trigger their export.  When one is configured,
         ;; force one full run per UTC day so the incremental output
         ;; can't diverge from --force for long.
         day-crossed?    (boolean
                          (and last-export
                               (or closed-retention
                                   (:awaiting-delay config)
-                                  (some :awaiting-delay (:sources config)))
+                                  (some :awaiting-delay (:sources config))
+                                  (some #(some :maintainers (:periods %))
+                                        (:sources config)))
                               (not= (format-date-iso last-export)
                                     (format-date-iso run-started))))
         ;; -p/-s/--topics-filter publish a partial dashboard: never
@@ -1751,7 +1738,7 @@
   "Export one source into a staging dir, then swap it into public/<slug>.
   Returns true when something was published, false when the source has
   no reports and no previous export."
-  [{:keys [db source-map maintainers-map all-reps cli-tf drop-cutoff cli-extra
+  [{:keys [source-map maintainers-map all-reps cli-tf drop-cutoff cli-extra
            changed-st incremental? last-export min-priority min-status]}
    src-name]
   (let [reports     (filter-reports all-reps {:source       src-name
@@ -1768,15 +1755,14 @@
         src-changed (get changed-st src-name)
         ;; HTML shells: a full run (incremental? false, which also covers
         ;; config/asset changes) rebuilds both.  On an incremental run we
-        ;; rebuild only when the file is missing or -- for docs --
-        ;; maintainers changed; otherwise the shells stay byte-stable.
+        ;; rebuild only when the file is missing; otherwise the shells
+        ;; stay byte-stable.
         ;; regen-shell? also governs data.html (dump-stats! "html"), so
         ;; check both.
         regen-shell? (or (not incremental?)
                          (not (.exists (io/file final-dir "index.html")))
                          (not (.exists (io/file final-dir "data.html"))))
         regen-docs?  (or (not incremental?)
-                         (maintainers-changed-since? db src-name last-export)
                          (not (.exists (io/file final-dir "docs.html"))))]
     (if (and (empty? reports) (not exported-before?))
       (do
@@ -1890,14 +1876,7 @@
                 state-st        (when incremental?
                                   (state-changed-source-types-since db last-export))
                 export-names    (if (and incremental? (seq changed-st))
-                                  ;; Maintainers-only changes don't bump any
-                                  ;; report, so they never reach changed-st --
-                                  ;; without this check the source is skipped
-                                  ;; and its docs.html stays stale.
-                                  (filterv (fn [s]
-                                             (or (contains? changed-st s)
-                                                 (maintainers-changed-since? db s last-export)))
-                                           source-names)
+                                  (filterv #(contains? changed-st %) source-names)
                                   source-names)]
             (when (and incremental? (seq changed-st))
               (log/info "Incremental: changed sources:"
@@ -1928,9 +1907,8 @@
                                         (log/info "CLI topics filter:" (str/join ", " cli-tf)))
                           _           (when drop-cutoff
                                         (log/info "Dropping reports closed before" drop-cutoff))
-                          ctx         {:db              db
-                                       :source-map      source-map
-                                       :maintainers-map (build-maintainers db source-map)
+                          ctx         {:source-map      source-map
+                                       :maintainers-map (build-maintainers source-map)
                                        :all-reps        (all-reports-by-date db)
                                        :cli-tf          cli-tf
                                        :drop-cutoff     drop-cutoff

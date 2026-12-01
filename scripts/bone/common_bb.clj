@@ -55,43 +55,6 @@
     (dpull db export/attachment-pull-pattern
            [:report/message-id-hash (common/mid-hash message-id)])))
 
-(defn get-tenures
-  "Fetch all maintainer tenures (active and closed) for `source-name`.
-  Returns a vector of tenure maps {:eid :email :from :to :order}."
-  [db source-name]
-  (let [eids (dq '[:find [?e ...]
-                   :in $ ?src
-                   :where [?e :maint-tenure/source ?src]]
-                 db source-name)]
-    (mapv #(common/tenure-map (dpull db common/tenure-pull-pattern %))
-          eids)))
-
-(defn tenures-snapshot
-  "Return a serialization-friendly view of all tenures for a source,
-  suitable for embedding in JSON/EDN exports. Each entry has:
-    :email  lower-cased address
-    :from   ISO date string \"yyyy-MM-dd\" or nil (= since the beginning)
-    :to     ISO date string or nil (= currently active)
-    :order  integer index from config.edn (absent when unknown)
-    :lead?  true iff this is the currently-active lead tenure
-  The list is sorted active-first (by :from asc, nil first), then closed
-  tenures by :to desc -- matching how the HTML docs render them."
-  [tenures]
-  (let [lead   (common/lead-maintainer tenures)
-        sort-k (fn [{:keys [from to]}]
-                 [(if to 1 0)
-                  (if to
-                    (- (.getTime ^java.util.Date to))
-                    (if-let [^java.util.Date f from] (.getTime f) 0))])]
-    (->> tenures
-         (sort-by sort-k)
-         (mapv (fn [{:keys [email from to order]}]
-                 (cond-> {:email email
-                          :from  (common/format-date-iso from)
-                          :to    (common/format-date-iso to)
-                          :lead? (and (nil? to) (= email lead))}
-                   order (assoc :order order)))))))
-
 (defn get-last-modified [db]
   (dq '[:find ?t .
         :where [?e :meta/ident "global"] [?e :meta/last-modified ?t]]

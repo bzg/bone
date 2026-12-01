@@ -196,7 +196,7 @@
   (let [missing-path (str (System/getProperty "java.io.tmpdir")
                           "/bone-missing-config-" (System/nanoTime) ".edn")]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Config file not found"
-                          (load-context nil missing-path)))))
+                          (load-context missing-path)))))
 
 (deftest connection-loss-detection
   (testing "dropped connections, wrapped or not"

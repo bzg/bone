@@ -20,9 +20,10 @@
             [hiccup2.core :as h]
             [taoensso.timbre :as log]
             [bone.common :refer [bone-schema]]
-            [bone.config :refer [load-config db-path]]
+            [bone.config :refer [load-config db-path build-source-map]]
+            [bone.periods :as periods]
             [bone.export :refer [parse-cli-args votes-by-report vote-counts load-mailmap]]
-            [bone.common-bb :refer [load-datalevin-pod! dq get-tenures]]
+            [bone.common-bb :refer [load-datalevin-pod! dq]]
             [bone.html-bb :refer [set-theme! page-title
                                      bone-footer wrap-js spit-html theme-toggle-js
                                      nav-bar head-hiccup wrap-template source-feeds
@@ -97,21 +98,6 @@
          [?e :participant/source ?source]
          [?e :participant/contributor-since ?since]]
        db))
-
-(defn total-maintainers
-  "Count distinct currently-active maintainer addresses."
-  [tenures]
-  (->> tenures
-       (keep :email)
-       distinct
-       count))
-
-(defn- maintainers-without-since
-  "Count currently-active tenures with no :from (seeded 'forever')."
-  [tenures]
-  (->> tenures
-       (filter #(nil? (:from %)))
-       count))
 
 ;; ---------------------------------------------------------------------------
 ;; Stat helpers
@@ -290,13 +276,13 @@
        (sort-by :score >) (take n)))
 
 (defn compute-stats
-  [reports db source-name]
+  "`maintainers` is the count of the source's current maintainers:
+  they come from the config, undated, hence a flat line in the chart."
+  [reports db source-name maintainers]
   (let [last-year    (filter #(within-last-year? (report-date %)) reports)
         this-source? #(= source-name (second %))
         contributors (filter this-source? (all-contributors db))
         participants (filter this-source? (all-participants db))
-        ;; Currently-active tenures (no :to).
-        tenures      (remove :to (get-tenures db source-name))
         all-votes    (votes-by-report
                       (d/q '[:find ?r ?val ?voter ?emid
                              :where
@@ -322,10 +308,8 @@
      :total-contributors    (count contributors)
      :participants-by-month (cumulative-since (map #(nth % 2) participants) 0)
      :total-participants    (count participants)
-     :total-maintainers     (total-maintainers tenures)
-     :maintainers-by-month  (cumulative-since
-                             (keep :from tenures)
-                             (maintainers-without-since tenures))}))
+     :total-maintainers     maintainers
+     :maintainers-by-month  (cumulative-since [] maintainers)}))
 
 ;; ---------------------------------------------------------------------------
 ;; HTML / Vega-Lite rendering
@@ -579,12 +563,15 @@
        (map first)))
 
 (defn- generate-json! [out-file source-name]
-  (let [conn (d/get-conn (db-path (load-config)) bone-schema {:wal? false})]
+  (let [config (load-config)
+        conn   (d/get-conn (db-path config) bone-schema {:wal? false})]
     (try
       (let [db       (d/db conn)
+            maints   (count (periods/current-maintainers
+                             (get (build-source-map config) source-name)))
             reports  (filter #(= source-name (get-in % [:report/email :email/source]))
                              (all-reports-lean db))
-            stats    (compute-stats reports db source-name)
+            stats    (compute-stats reports db source-name maints)
             ;; Bundle the data.html view model (KPI cards + chart specs)
             ;; into stats.json so the data.html shell can render entirely
             ;; client-side; raw stat keys remain for other consumers.

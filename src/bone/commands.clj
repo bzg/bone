@@ -1373,7 +1373,7 @@
   The appliers share one command context `ctx`: :conn, :report-eid,
   :email and :email-eid, :from-addr, :is-maintainer?, :failure-ctx
   (nil when nothing can be recorded), :source-cfg and :delivery."
-  [conn report-eid report-type email source-map roles delivery line-filter]
+  [conn report-eid report-type email source-map delivery line-filter]
   (let [from-addr  (:email/author-address email)
         email-date (:email/date-sent email)
         report     (d/pull (d/db conn)
@@ -1383,7 +1383,7 @@
         src-name   (-> report :report/email :email/source)
         source-cfg (when-let [cfg (get source-map src-name)]
                      (periods/source-cfg-at-date cfg email-date))
-        is-maint?  (common/maintainer? roles from-addr email-date)
+        is-maint?  (common/maintainer? source-cfg from-addr)
         fail-ctx   (when (and from-addr src-name)
                      {:conn       conn
                       :source     src-name

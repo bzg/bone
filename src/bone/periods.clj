@@ -57,6 +57,19 @@
     (cond-> source
       active (merge (select-keys active overridable-keys)))))
 
+(defn current-maintainers
+  "Maintainers of `source` as of now, lower-cased, lead first."
+  [source]
+  (common/maintainers (source-cfg-at-date source (java.util.Date.))))
+
+(defn all-maintainers
+  "Set of every address declared maintainer of `source`, at the source
+  level or in any period."
+  [source]
+  (into (set (common/maintainers source))
+        (mapcat common/maintainers)
+        (source-periods source)))
+
 (defn- validate-entry [idx period]
   (if-not (map? period)
     [(str "period " idx ": not a map -- " (pr-str period))]

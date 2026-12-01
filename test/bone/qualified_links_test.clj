@@ -173,7 +173,7 @@
             (commands/apply-commands! conn src-eid type
                                       (command-email conn "<cmd@x>" "bob@x" #inst "2026-02-03"
                                                      (str syntax ": <tgt@x>"))
-                                      {} {} :direct nil)
+                                      {} :direct nil)
             (let [after (d/pull (d/db conn) [:report/closed :report/close-reason] src-eid)
                   kinds (active-kinds (d/db conn) src-eid)]
               (is (some? (:report/closed after)) "source report is closed")
@@ -194,7 +194,7 @@
             (commands/apply-commands! conn src-eid src-type
                                       (command-email conn "<cmd@x>" "bob@x" #inst "2026-02-03"
                                                      (str syntax ": <tgt@x>"))
-                                      {} {} :direct nil)
+                                      {} :direct nil)
             (is (nil? (:report/closed (d/pull (d/db conn) [:report/closed] src-eid)))
                 "source not closed")
             (is (not (contains? (active-kinds (d/db conn) src-eid) kind))
@@ -212,11 +212,11 @@
             (commands/apply-commands! conn src-eid type
                                       (command-email conn "<set@x>" "alice@x" #inst "2026-02-03"
                                                      (str syntax ": <tgt@x>"))
-                                      {} {} :direct nil)
+                                      {} :direct nil)
             (commands/apply-commands! conn src-eid type
                                       (command-email conn "<unset@x>" "alice@x" #inst "2026-02-04"
                                                      (str unset ": <tgt@x>"))
-                                      {} {} :direct nil)
+                                      {} :direct nil)
             (let [after  (d/pull (d/db conn) [:report/closed :report/close-reason] src-eid)
                   active (d/q '[:find [?e ...] :in $ ?from ?kind
                                 :where
@@ -254,7 +254,7 @@
                          :email/date-sent #inst "2026-02-03"
                          :email/body-text (str "Superseded-by: " tgt-mid "\n")}
               _ (commands/apply-commands! conn src-eid :patch set-email
-                                          {} {} :direct nil)
+                                          {} :direct nil)
               ;; Alice tries to retract with the WRONG mid
               unset-email-eid (mk-email! conn "<unset@x>" "alice@x" #inst "2026-02-04")
               unset-email {:db/id unset-email-eid
@@ -262,7 +262,7 @@
                            :email/date-sent #inst "2026-02-04"
                            :email/body-text (str "Not superseded-by: " other-mid "\n")}]
           (commands/apply-commands! conn src-eid :patch unset-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [src-after (d/pull (d/db conn)
                                   [:report/closed :report/close-reason] src-eid)
                 active-supersedes (d/q '[:find [?e ...] :in $ ?from
@@ -298,7 +298,7 @@
                            :email/author-address "alice@x"
                            :email/date-sent date
                            :email/body-text body}
-                          {} {} :direct nil))
+                          {} :direct nil))
               active-supersedes
               (fn [from-eid]
                 (d/q '[:find [?e ...] :in $ ?from
@@ -349,7 +349,7 @@
               recorded    (atom [])]
           (with-redefs [commands/record-failure! (fn [entry] (swap! recorded conj entry))]
             (commands/apply-commands! conn bug-eid :bug cmd-email
-                                      {} {} :direct nil))
+                                      {} :direct nil))
           (let [after (d/pull (d/db conn)
                               [:report/closed :report/close-reason] bug-eid)]
             (is (nil? (:report/closed after))
@@ -392,7 +392,7 @@
                            :email/date-sent #inst "2026-04-04"
                            :email/body-text (body sup-mid dup-mid)}]
             (commands/apply-commands! conn old-eid :patch cmd-email
-                                      {} {} :direct nil)
+                                      {} :direct nil)
             (let [after (d/pull (d/db conn)
                                 [:report/closed :report/close-reason] old-eid)
                   kinds (set (map :kind (get-relations (d/db conn) old-eid)))]
@@ -427,7 +427,7 @@
                           :email/author-address "alice@x"
                           :email/date-sent date
                           :email/body-text body}
-                         {} {} :direct nil))
+                         {} :direct nil))
               active  (fn [kind]
                         (into #{} (comp (filter #(and (:active? %)
                                                       (= kind (:kind %))
@@ -475,7 +475,7 @@
                            :email/author-address "alice@x"
                            :email/date-sent date
                            :email/body-text text}
-                          {} {} :direct nil))]
+                          {} :direct nil))]
             (send! "<cc1@x>" #inst "2026-05-04" "Superseded-by: <bug-xx@x>\n")
             (send! "<cc2@x>" #inst "2026-05-05" body)
             (let [after  (d/pull (d/db conn)
@@ -513,7 +513,7 @@
                             :email/author-address author
                             :email/date-sent date
                             :email/body-text text}
-                           {"test" {:source-type :mailbox}} {} :direct nil)
+                           {"test" {:source-type :mailbox}} :direct nil)
                           eid))
               votes   (fn []
                         (d/q '[:find ?voter ?val ?e
@@ -573,7 +573,7 @@
                              :email/date-sent #inst "2026-04-04"
                              :email/body-text (str "Related-to: " comment-mid "\n")}]
           (commands/apply-commands! conn other-eid :bug cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [rels (get-relations (d/db conn) other-eid)
                 related (filter #(= :related-to (:kind %)) rels)]
             (is (some #(or (= bug-eid (:to %))
@@ -632,7 +632,7 @@
                              :email/body-text "Closed.\n"
                              :email/message-id "<cmd@x>"}]
           (commands/apply-commands! conn patch-eid :patch cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [bug-state (read-attrs (d/db conn) bug-eid
                                        [:report/closed :report/close-reason])
                 patch-state (read-attrs (d/db conn) patch-eid
@@ -664,7 +664,7 @@
                              :email/body-text "Cancelled.\n"
                              :email/message-id "<cmd@x>"}]
           (commands/apply-commands! conn patch-eid :patch cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [bug-state (read-attrs (d/db conn) bug-eid
                                        [:report/acked :report/owned
                                         :report/acked-address :report/owned-address])]
@@ -703,7 +703,7 @@
                              :email/body-text "Cancelled.\n"
                              :email/message-id "<cmd@x>"}]
           (commands/apply-commands! conn patch-eid :patch cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [bug-state (read-attrs (d/db conn) bug-eid
                                        [:report/owned-address])]
             (is (= "carol@x" (:report/owned-address bug-state))
@@ -736,7 +736,7 @@
                              :email/source "test"
                              :email/body-text "Superseded-by: <p2@x>\n"
                              :email/message-id "<cmd@x>"}]
-          (commands/apply-commands! conn p1-eid :patch cmd-email {} {} :direct nil)
+          (commands/apply-commands! conn p1-eid :patch cmd-email {} :direct nil)
           (let [bug-state (read-attrs (d/db conn) bug-eid
                                        [:report/owned-address :report/acked-address])
                 rels-bug (get-relations (d/db conn) bug-eid)]
@@ -780,14 +780,14 @@
             (commands/apply-commands! conn pa-eid :patch
                                       (command-email conn "<cancel@x>" "bob@x" #inst "2026-04-05"
                                                      "Cancelled.")
-                                      {} {} :direct nil)
+                                      {} :direct nil)
             (is (= {:report/acked-address "carol@x" :report/owned-address "carol@x"}
                    (credit))))
           (testing "Superseded-by: on A hands nothing of Carol's to Dave"
             (commands/apply-commands! conn pa-eid :patch
                                       (command-email conn "<sup@x>" "bob@x" #inst "2026-04-06"
                                                      "Superseded-by: <pn@x>")
-                                      {} {} :direct nil)
+                                      {} :direct nil)
             (is (= "carol@x" (:report/owned-address (credit))))))
         (finally (close-and-cleanup! setup))))))
 
@@ -815,7 +815,7 @@
                         :email/date-sent #inst "2026-04-04" :email/source "test"
                         :email/body-text "Superseded-by: <p2@x>\n"
                         :email/message-id "<cmd1@x>"}
-              _ (commands/apply-commands! conn p1-eid :patch cmd1 {} {} :direct nil)
+              _ (commands/apply-commands! conn p1-eid :patch cmd1 {} :direct nil)
               ;; Now P3 arrives
               p3-email-map {:db/id (mk-email! conn "<p3@x>" "eve@x" #inst "2026-04-05")
                             :email/author-address "eve@x"
@@ -828,7 +828,7 @@
                         :email/date-sent #inst "2026-04-06" :email/source "test"
                         :email/body-text "Superseded-by: <p3@x>\n"
                         :email/message-id "<cmd2@x>"}]
-          (commands/apply-commands! conn p2-eid :patch cmd2 {} {} :direct nil)
+          (commands/apply-commands! conn p2-eid :patch cmd2 {} :direct nil)
           (let [bug-state (read-attrs (d/db conn) bug-eid
                                        [:report/owned-address])]
             (is (= "eve@x" (:report/owned-address bug-state))
@@ -880,7 +880,7 @@
                           :email/date-sent #inst "2026-03-03"
                           :email/body-text (str "Related-to: " tgt-mid "\n")}]
           (commands/apply-commands! conn src-eid :bug cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [src-after (d/pull (d/db conn)
                                   [:report/closed :report/close-reason] src-eid)
                 rels (get-relations (d/db conn) src-eid)
@@ -909,7 +909,7 @@
                           :email/date-sent #inst "2026-03-03"
                           :email/body-text "Related-to: <ann@x>\n"}]
           (commands/apply-commands! conn bug-eid :bug cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (is (some #(and (= :related-to (:kind %))
                           (= #{bug-eid ann-eid} #{(:from %) (:to %)}))
                     (get-relations (d/db conn) bug-eid))
@@ -935,7 +935,7 @@
                           :email/date-sent #inst "2026-03-03"
                           :email/body-text "Related-to: <a@x>\nRelated-to: <b@x>\n"}]
           (commands/apply-commands! conn src-eid :bug cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [rels (filter #(= :related-to (:kind %))
                              (get-relations (d/db conn) src-eid))]
             (is (= 2 (count rels))
@@ -960,7 +960,7 @@
                           :email/date-sent #inst "2026-03-03"
                           :email/body-text (str "Related-to: " tgt-mid "\n")}
               _          (commands/apply-commands! conn src-eid :bug pose-email
-                                                    {} {} :direct nil)
+                                                    {} :direct nil)
               ;; Then retract via Not related-to:
               ret-eid    (mk-email! conn "<ret@x>" "carol@x" #inst "2026-03-04")
               ret-email  {:db/id ret-eid
@@ -968,7 +968,7 @@
                           :email/date-sent #inst "2026-03-04"
                           :email/body-text (str "Not related-to: " tgt-mid "\n")}]
           (commands/apply-commands! conn src-eid :bug ret-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [rels (filter #(= :related-to (:kind %))
                              (get-relations (d/db conn) src-eid))]
             (is (every? (complement :active?) rels)
@@ -999,7 +999,7 @@
                           :email/date-sent #inst "2026-03-04"
                           :email/body-text (str "Related-to: " tgt-mid "\n")}]
           (commands/apply-commands! conn src-eid :bug cmd-email
-                                    {} {} :direct nil)
+                                    {} :direct nil)
           (let [src-after (d/pull (d/db conn)
                                   [:report/closed :report/close-reason] src-eid)
                 rels (filter #(= :related-to (:kind %))
