@@ -20,8 +20,6 @@
 ;; Helpers
 ;; ---------------------------------------------------------------------------
 
-(def ^:private release-mid-ownership! (var-get #'digest/release-mid-ownership!))
-
 (defn- get-report
   "Pull a report by message-id, including the qualified-relation reverse refs.
   After the qualified-links refactor: :report/superseded-by(-target) and
@@ -2932,115 +2930,10 @@
         (finally
           (teardown! ctx))))))
 
-(deftest flush-skips-pending-owned-by-another-thread
-  (testing "A flush that finds a pending email owned by another thread
-            leaves it a forced run, done on release."
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          mid "<own-reply@test.org>"]
-      (try
-        (store-and-process! conn
-                            (mk-email {:mid mid
-                                       :subject "Re: [BUG] crash"
-                                       :from "user@test.org"
-                                       :date #inst "2026-05-01T11:00:00"
-                                       :in-reply-to "<own-bug@test.org>"
-                                       :body "Same here.\n"})
-                            "direct")
-        (is (true? (pending? (d/db conn) mid)) "Setup: the reply is pending")
-        (is (true? (digest/take-mid-ownership! mid)))
-        (try
-          (digest/flush-stale-pending! conn source-map sources 0)
-          (is (true? (pending? (d/db conn) mid))
-              "the flush must not process an email another thread owns")
-          (finally
-            (digest/run-requested-rescue! conn source-map sources mid
-                                          (lookup/email-eid (d/db conn) mid))))
-        (is (false? (pending? (d/db conn) mid))
-            "the owner runs the flush on release, still forced (no parent)")
-        (finally
-          (teardown! ctx))))))
-
-(deftest rescue-requested-while-owned-runs-on-release
-  (testing "A rescue that finds the pending email owned by another
-            thread is not lost: the owner runs it on release."
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          mid "<rq-reply@test.org>"]
-      (try
-        (store-and-process! conn
-                            (mk-email {:mid mid
-                                       :subject "Re: [BUG] crash"
-                                       :from "admin@test.org"
-                                       :date #inst "2026-05-01T11:00:00"
-                                       :in-reply-to "<rq-bug@test.org>"
-                                       :body "Closed.\n"})
-                            "direct")
-        (is (true? (pending? (d/db conn) mid)) "Setup: the reply is pending")
-        ;; Another thread owns the reply when its parent arrives.
-        (is (true? (digest/take-mid-ownership! mid)))
-        (try
-          (store-and-process! conn
-                              (mk-email {:mid "<rq-bug@test.org>"
-                                         :subject "[BUG] crash"
-                                         :from "user@test.org"
-                                         :date #inst "2026-05-01T10:00:00"
-                                         :body "broken\n"})
-                              "direct")
-          (is (true? (pending? (d/db conn) mid))
-              "the rescue does not process an email another thread owns")
-          (finally
-            (digest/run-requested-rescue! conn source-map sources mid
-                                          (lookup/email-eid (d/db conn) mid))))
-        (let [db (d/db conn)]
-          (is (false? (pending? db mid))
-              "the owner runs the requested rescue on release")
-          (is (some? (:report/closed (get-report db "<rq-bug@test.org>")))
-              "the rescued reply's command is applied"))
-        (is (nil? (release-mid-ownership! mid))
-            "the request is consumed")
-        (finally
-          (teardown! ctx))))))
-
-(deftest ancestor-committed-during-pending-check-is-caught
-  (testing "An ancestor that lands between the anchor check and the
-            pending flag is caught by the re-check after indexing."
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          orig  @#'digest/thread-anchorable?
-          calls (atom 0)]
-      (try
-        (store-and-process! conn
-                            (mk-email {:mid "<ac-bug@test.org>"
-                                       :subject "[BUG] crash"
-                                       :from "user@test.org"
-                                       :date #inst "2026-05-01T10:00:00"
-                                       :body "broken\n"})
-                            "direct")
-        ;; The first anchor check runs as if the parent were not
-        ;; committed yet; the following ones see the DB as it is.
-        (with-redefs [digest/thread-anchorable?
-                      (fn [db email]
-                        (and (> (swap! calls inc) 1)
-                             (orig db email)))]
-          (store-and-process! conn
-                              (mk-email {:mid "<ac-reply@test.org>"
-                                         :subject "Re: [BUG] crash"
-                                         :from "admin@test.org"
-                                         :date #inst "2026-05-01T11:00:00"
-                                         :in-reply-to "<ac-bug@test.org>"
-                                         :body "Closed.\n"})
-                              "direct"))
-        (let [db (d/db conn)]
-          (is (> @calls 1) "Setup: the anchor check ran again")
-          (is (false? (pending? db "<ac-reply@test.org>"))
-              "the reply does not stay pending")
-          (is (some? (:report/closed (get-report db "<ac-bug@test.org>")))
-              "its command is applied"))
-        (finally
-          (teardown! ctx))))))
-
 (deftest undigested-ancestor-does-not-anchor
-  (testing "A parent stored but not yet digested (another thread is on
-            it) leaves the reply pending: its digest then rescues the
-            reply and applies the command."
+  (testing "A parent stored but not digested (its digest failed and
+            will be retried) leaves the reply pending: its digest then
+            rescues the reply and applies the command."
     (let [{:keys [conn] :as ctx} (setup-db!)
           orig  @#'digest/thread-anchorable?
           calls (atom 0)
@@ -3051,7 +2944,7 @@
                                   :body "broken\n"})
                        :email/source "direct")]
       (try
-        ;; The parent is stored between the reply's two anchor checks.
+        ;; The parent is stored, undigested, before the anchor check.
         (with-redefs [digest/thread-anchorable?
                       (fn [db email]
                         (when (= 1 (swap! calls inc))
@@ -3067,7 +2960,7 @@
                               "direct"))
         (is (true? (pending? (d/db conn) "<ua-reply@test.org>"))
             "the reply waits for its parent's digest")
-        ;; The other thread now digests the parent.
+        ;; The parent is digested at last.
         (let [db (d/db conn)]
           (digest/process-email! conn source-map sources
                                  (d/pull db digest/email-pull-pattern
@@ -3079,30 +2972,6 @@
               "the reply's command is applied"))
         (finally
           (teardown! ctx))))))
-
-;; ---------------------------------------------------------------------------
-;; Mid lock -- prevents concurrent digest of the same email when two
-;; mailboxes subscribe to the same source in watch mode.
-;; ---------------------------------------------------------------------------
-
-(deftest mid-ownership-test
-  ;; Unique mids: the ownership atom is shared with every other test.
-  (let [m1 "<lock-test-1@example.org>"
-        m2 "<lock-test-2@example.org>"]
-    (try
-      (testing "the first caller claims a mid, the second observes the claim"
-        (is (true? (digest/take-mid-ownership! m1)))
-        (is (false? (digest/take-mid-ownership! m1))))
-      (testing "another mid is independent"
-        (is (true? (digest/take-mid-ownership! m2)))
-        (is (false? (digest/take-mid-ownership! m2)))
-        (is (false? (digest/take-mid-ownership! m1))))
-      (testing "after release another caller can take it again"
-        (release-mid-ownership! m1)
-        (is (true? (digest/take-mid-ownership! m1))))
-      (finally
-        (release-mid-ownership! m1)
-        (release-mid-ownership! m2)))))
 
 ;; ---------------------------------------------------------------------------
 ;; can-create-report? -- :restricted-types

@@ -305,19 +305,9 @@
       :else
       (let [txdata (cond-> (email->txdata msg (assoc opts :message-id message-id))
                      src-name (assoc :email/source src-name))]
-        (try
-          (d/transact! conn [txdata])
-          (log/info "Stored email id:" id
-                    "Subject:" (let [s (:email/subject txdata)]
-                                 (subs s 0 (min 60 (count s)))))
-          true
-          (catch Exception e
-            ;; If the message-id now exists, a concurrent writer (another
-            ;; watch thread on a mailbox sharing this list) inserted it
-            ;; between our exists? check and the transact -- harmless race.
-            (let [now-exists? (try (some? (lookup/email-eid (d/db conn) message-id))
-                                  (catch Exception _ false))]
-              (if now-exists?
-                (do (log/debug "Duplicate Message-ID (race):" message-id) false)
-                (throw e)))))))))
+        (d/transact! conn [txdata])
+        (log/info "Stored email id:" id
+                  "Subject:" (let [s (:email/subject txdata)]
+                               (subs s 0 (min 60 (count s)))))
+        true))))
 

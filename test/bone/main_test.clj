@@ -210,8 +210,8 @@
     (is (false? (connection-loss? (ex-info "boom" {}))))))
 
 (deftest try-digest-skips-an-email-already-digested
-  (testing "A thread that loses a concurrent store (upsert) but gets the
-            mid after the winner released it does not digest again."
+  (testing "An email stored and digested by an earlier pass is not
+            digested again when its mailbox presents it anew."
     (let [db-path (str "/tmp/bone-test-" (System/currentTimeMillis))
           conn    (d/get-conn db-path common/bone-schema)
           calls   (atom 0)]
@@ -223,7 +223,8 @@
           (with-redefs [digest/process-email! (fn [& _] (swap! calls inc))]
             (is (= :ok ((var-get #'main/try-digest!)
                         {:db-conn conn :source-map {} :sources []}
-                        {:db/id eid} "<td@test.org>" nil)))
+                        (d/pull (d/db conn) digest/email-pull-pattern eid)
+                        "<td@test.org>" nil)))
             (is (zero? @calls) "process-email! must not run again")))
         (finally
           (th/teardown! {:conn conn :db-path db-path}))))))

@@ -209,27 +209,19 @@
 
 (defn- try-digest!
   "Run process-email!; :ok on success, :retry on exception.  An email
-  digested already or by a sibling thread right now is skipped with
-  :ok (\"the watermark may advance\", not \"I digested\").
-  `resolved-source` skips re-classifying a freshly stored email."
+  already digested is skipped with :ok (\"the watermark may advance\",
+  not \"I digested\").  `resolved-source` skips re-classifying a
+  freshly stored email."
   [{:keys [db-conn source-map sources]} email mid resolved-source]
-  (if-not (digest/take-mid-ownership! mid)
-    (do (log/debug "Digest already in flight for" mid "-- skipping")
-        :ok)
-    (try
-      ;; Concurrent store-email! of one Message-ID both return true
-      ;; (upsert): the loser may get the mid once the winner is done.
-      (if (:email/digested-at (d/pull (d/db db-conn) [:email/digested-at]
-                                      (:db/id email)))
-        (log/debug "Already digested, skipping:" mid)
-        (digest/process-email! db-conn source-map sources email
-                               {:resolved-source resolved-source}))
-      :ok
-      (catch Exception e
-        (log/error e "Failed to digest email" mid (blog/exception-msg e))
-        :retry)
-      (finally
-        (digest/run-requested-rescue! db-conn source-map sources mid (:db/id email))))))
+  (try
+    (if (:email/digested-at email)
+      (log/debug "Already digested, skipping:" mid)
+      (digest/process-email! db-conn source-map sources email
+                             {:resolved-source resolved-source}))
+    :ok
+    (catch Exception e
+      (log/error e "Failed to digest email" mid (blog/exception-msg e))
+      :retry)))
 
 (defn- guard-reject-reason
   "Pure pre-storage guard. nil = accept; else a reason keyword:
@@ -242,7 +234,7 @@
       (nil? mid)                                   :no-mid
       (> (count mid) common/max-mid-length)        :oversized-mid)))
 
-(defn- store-and-process!
+(defn- store-and-process*
   "Classify, store, and digest an email.  Returns :ok (advance watermark),
   :skip (oversized/no source/no mid -- still advance), or :retry
   (transient failure).  Idempotent: emails previously stored but not
@@ -280,6 +272,13 @@
             (try-digest! ctx
                          (d/pull (d/db db-conn) digest/email-pull-pattern eid)
                          mid (when stored? resolved))))))))
+
+(defn- store-and-process!
+  "`store-and-process*` under `digest/write-lock`: mailboxes watched in
+  parallel take turns, one whole email at a time."
+  [ctx msg]
+  (locking digest/write-lock
+    (store-and-process* ctx msg)))
 
 ;; ---------------------------------------------------------------------------
 ;; Catch-up fetch (store+process per email)
@@ -464,40 +463,33 @@
 ;; orphans must eventually leave the queue).
 (def ^:private pending-flush-max-age-days 7)
 
-;; Last successful expire+flush timestamp.  Shared across all watch
-;; threads: a single CAS gates the daily run so N watch loops never
-;; duplicate work.
+;; Last successful expire+flush timestamp, read and written under
+;; `digest/write-lock`.
 (def ^:private last-expire-ms (atom 0))
 
 ;; How often the dedicated scheduler thread wakes to attempt
 ;; maybe-expire!.  The real frequency-of-execution is once per day
-;; (gated by the CAS inside maybe-expire!); this interval just sets
+;; (gated inside maybe-expire!); this interval just sets
 ;; how quickly we react when the 24-hour window opens and how long
 ;; the scheduler thread takes to notice a shutdown.
 (def ^:private expire-tick-ms (* 60 60 1000))
 
 (defn- maybe-expire!
   "Run expire + flush-stale-pending if at least a day has elapsed
-  since the last successful run.  Thread-safe -- a single atomic CAS
-  picks which caller executes the work; concurrent callers return
-  without retrying.  On failure the timestamp is rolled back via CAS
-  so a sibling thread can retry at its next reconnect (rather than
-  waiting another 24 hours)."
+  since the last successful run.  Under `digest/write-lock`: one
+  caller does the work, and a failed run is retried by the next
+  caller (rather than waiting another 24 hours)."
   [db-conn source-map sources]
-  (let [now  (System/currentTimeMillis)
-        prev @last-expire-ms]
-    (when (and (> (- now prev) one-day-ms)
-               (compare-and-set! last-expire-ms prev now))
-      (try
-        (expire/expire-reports! db-conn source-map)
-        (digest/flush-stale-pending! db-conn source-map sources
-                                     pending-flush-max-age-days)
-        (catch Exception e
-          (log/error e "Expire/flush failed:" (blog/exception-msg e))
-          ;; Roll the watermark back.  If a sibling already moved it
-          ;; forward in the meantime (very unlikely given the 24h
-          ;; gate), the CAS is a no-op -- that sibling is in charge.
-          (compare-and-set! last-expire-ms now prev))))))
+  (locking digest/write-lock
+    (let [now (System/currentTimeMillis)]
+      (when (> (- now @last-expire-ms) one-day-ms)
+        (try
+          (expire/expire-reports! db-conn source-map)
+          (digest/flush-stale-pending! db-conn source-map sources
+                                       pending-flush-max-age-days)
+          (reset! last-expire-ms now)
+          (catch Exception e
+            (log/error e "Expire/flush failed:" (blog/exception-msg e))))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Watch mode with reconnection
@@ -697,7 +689,7 @@
   because start-watch! blocks on IMAP IDLE / inotify -- without this
   thread, expire and flush-stale-pending would only run when a watch
   loop reconnects.  The actual work is rate-limited to once per day
-  by the CAS inside maybe-expire!.  Exits cleanly on shutdown."
+  inside maybe-expire!.  Exits cleanly on shutdown."
   [db-conn config-path]
   (while (not (shutting-down?))
     (Thread/sleep ^long expire-tick-ms)
@@ -789,10 +781,11 @@
           false)
 
       :else
-      (do (expire/expire-reports! db-conn source-map)
-          (digest/flush-stale-pending! db-conn source-map sources
-                                       pending-flush-max-age-days)
-          true))))
+      (locking digest/write-lock
+        (expire/expire-reports! db-conn source-map)
+        (digest/flush-stale-pending! db-conn source-map sources
+                                     pending-flush-max-age-days)
+        true))))
 
 (defn- parse-main-args
   "Parse CLI args into an options map.  Throws ex-info when a valued

@@ -6,7 +6,11 @@
   "Single-email digest orchestration.
   Processes one email at a time: source classification, report detection,
   threading, command application, and series management.
-  Called by bone.main/store-and-process! after each email is stored."
+  Called by bone.main/store-and-process! after each email is stored.
+
+  Digests are serialized: every caller that stores, digests, expires
+  or flushes holds `write-lock`, so nothing here needs to guard against
+  another thread working on the same email or thread of emails."
   (:require [clojure.string :as str]
             [datalevin.core :as d]
             [taoensso.timbre :as log]
@@ -20,6 +24,14 @@
             [bone.relations :as rel]
             [bone.series :as series])
   (:import [java.util Date]))
+
+(def write-lock
+  "Held by every writer for the whole of its store+digest (or expiry,
+  or flush) pass.  The database takes one writer at a time anyway;
+  what the lock adds is that a pass sees no other pass half-done --
+  two mailboxes feeding one source in watch mode would otherwise
+  digest one email twice, or miss the rescue of a pending reply."
+  (Object.))
 
 ;; ---------------------------------------------------------------------------
 ;; Email pull pattern (for re-loading a stored email)
@@ -900,29 +912,18 @@
     (log/info "Cleared pending flag on" (:email/message-id email)))
   (retry-pending-in-shared-thread! conn email source-map sources))
 
-(declare process-email!)
-
 (defn- defer-pending!
-  "Phases 3-4 deferred: flag the email pending, index it under its
-  ancestors, and re-run it at once when an ancestor arrived meanwhile.
-  `opts` are `process-email!`'s."
-  [conn source-map sources email opts]
-  (let [eid        (:db/id email)
-        message-id (:email/message-id email)]
+  "Phases 3-4 deferred: flag the email pending and index it under
+  its ancestors.  Digests are serialized (see the ns docstring), so no
+  ancestor can land between the anchor check and this flag."
+  [conn email]
+  (let [eid (:db/id email)]
     (d/transact! conn [{:db/id eid
                         :email/pending-thread? true
                         :email/digested-at (Date.)}])
     (pending-index-add! conn eid (:email/ancestor-mid-hashes email))
-    (log/info "Pending:" message-id "-- no digested ancestor in DB"
-              "(in-reply-to" (:email/in-reply-to email) ")")
-    ;; An ancestor digested after the anchor check may have run its
-    ;; rescue before this email entered the pending index, and missed
-    ;; it: check again now that it is indexed.
-    (when (thread-anchorable? (d/db conn) email)
-      (log/info "Ancestor arrived meanwhile, re-processing" message-id)
-      (process-email! conn source-map sources
-                      (d/pull (d/db conn) email-pull-pattern eid)
-                      opts))))
+    (log/info "Pending:" (:email/message-id email) "-- no digested ancestor in DB"
+              "(in-reply-to" (:email/in-reply-to email) ")")))
 
 (defn- process-anchored!
   "Phases 3-4 of an email whose thread is anchored: threading,
@@ -974,7 +975,7 @@
     :force-thread?   -- bypass the pending-thread guard (TTL flush)
     :resolved-source -- pre-classified {:src-name :delivery}, skips re-resolving."
   ([conn source-map sources email] (process-email! conn source-map sources email {}))
-  ([conn source-map sources email {:keys [force-thread? resolved-source] :as opts}]
+  ([conn source-map sources email {:keys [force-thread? resolved-source]}]
    (let [message-id   (:email/message-id email)
          eid          (:db/id email)
          from-addr    (:email/author-address email)
@@ -1004,75 +1005,25 @@
                                  :report-eid   report-eid
                                  :report-info  report-info
                                  :was-pending? was-pending?})
-             (defer-pending! conn source-map sources email opts)))
+             (defer-pending! conn email)))
          (finally
            (tracking/mark-modified! conn)))))))
 
-;; Message-ids being digested, so that two watch threads never digest
-;; one email at once (:owned).  A pending email found owned is not
-;; skipped but requested (:requested, mid => opts): its owner may have
-;; read the DB before the ancestor that rescues it, so it re-runs the
-;; email on release.
-(defonce ^:private digesting-mids (atom {:owned #{} :requested {}}))
-
-(defn- claim-or-request!
-  "Claim `mid` and return true, or, when another thread owns it, leave
-  that thread a request to re-run it with `opts` and return false.
-  :force-thread? survives a later plain request."
-  [mid opts]
-  (let [[old _] (swap-vals! digesting-mids
-                            (fn [{:keys [owned] :as m}]
-                              (if (contains? owned mid)
-                                (update-in m [:requested mid]
-                                           #(merge-with (fn [a b] (or a b)) % opts))
-                                (update m :owned conj mid))))]
-    (not (contains? (:owned old) mid))))
-
-(defn take-mid-ownership!
-  "Claim `mid` for a digest; false if another thread owns it.  Release
-  with `run-requested-rescue!`."
-  [mid]
-  (claim-or-request! mid nil))
-
-(defn- release-mid-ownership!
-  "Release `mid`; return the opts of a run requested meanwhile, or nil."
-  [mid]
-  (let [[old _] (swap-vals! digesting-mids
-                            #(-> % (update :owned disj mid)
-                                 (update :requested dissoc mid)))]
-    (get-in old [:requested mid])))
-
 (defn- try-pending!
-  "Run process-email! on pending email `eid` unless another thread owns
-  it (then request the run from it) or its flag was cleared meanwhile.
-  A failure is logged and leaves the email pending for the flush: an
-  email that keeps failing must not fail its rescuers nor the flush."
+  "Run process-email! on pending email `eid`, unless its flag was
+  cleared meanwhile.  A failure is logged and leaves the email pending
+  for the flush: an email that keeps failing must not fail its
+  rescuers nor the flush."
   [conn source-map sources eid label opts]
-  (let [mid (:email/message-id (d/pull (d/db conn) [:email/message-id] eid))]
-    (when (and mid (claim-or-request! mid opts))
-      (let [requested (volatile! nil)]
-        (try
-          (let [email (d/pull (d/db conn) email-pull-pattern eid)]
-            (when (:email/pending-thread? email)
-              (log/info label mid)
-              (process-email! conn source-map sources email opts)))
-          (catch Exception e
-            (log/error e "Pending email" mid
-                       "failed, left pending for the next flush:" (.getMessage e)))
-          ;; In `finally`: an Error must not leave the mid owned.
-          (finally
-            (vreset! requested (release-mid-ownership! mid))))
-        (when-let [opts @requested]
-          (recur conn source-map sources eid
-                 "Re-running pending email (requested meanwhile):" opts))))))
-
-(defn run-requested-rescue!
-  "Release `mid` (email `eid`), claimed by take-mid-ownership!, and run
-  the pass another thread requested meanwhile, if any."
-  [conn source-map sources mid eid]
-  (when-let [opts (release-mid-ownership! mid)]
-    (try-pending! conn source-map sources eid
-                  "Re-running pending email (requested meanwhile):" opts)))
+  (let [email (d/pull (d/db conn) email-pull-pattern eid)
+        mid   (:email/message-id email)]
+    (when (:email/pending-thread? email)
+      (try
+        (log/info label mid)
+        (process-email! conn source-map sources email opts)
+        (catch Exception e
+          (log/error e "Pending email" mid
+                     "failed, left pending for the next flush:" (.getMessage e)))))))
 
 (defn- retry-pending-in-shared-thread!
   "Retry pending emails that share an ancestor mid with `email` (or
