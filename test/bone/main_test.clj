@@ -1,4 +1,5 @@
 (ns bone.main-test
+  {:clj-kondo/config '{:lint-as {bone.test-helpers/with-db clojure.core/fn}}}
   (:require [clojure.test :refer [deftest is testing]]
             [bone.digest :as digest]
             [bone.test-helpers :as th]
@@ -211,18 +212,15 @@
 (deftest try-digest-skips-an-email-already-digested
   (testing "An email stored and digested by an earlier pass is not
             digested again when its mailbox presents it anew."
-    (let [{:keys [conn] :as ctx} (th/setup-db!)
-          calls   (atom 0)]
-      (try
-        (let [{:keys [tempids]} (d/transact! conn [{:db/id -1
-                                                    :email/message-id "<td@test.org>"
-                                                    :email/digested-at (Date.)}])
-              eid (get tempids -1)]
-          (with-redefs [digest/process-email! (fn [& _] (swap! calls inc))]
-            (is (= :ok ((var-get #'main/try-digest!)
-                        {:db-conn conn :source-map {} :sources []}
-                        (d/pull (d/db conn) digest/email-pull-pattern eid)
-                        "<td@test.org>" nil)))
-            (is (zero? @calls) "process-email! must not run again")))
-        (finally
-          (th/teardown! ctx))))))
+    (th/with-db [conn]
+      (let [calls (atom 0)
+            {:keys [tempids]} (d/transact! conn [{:db/id -1
+                                                  :email/message-id "<td@test.org>"
+                                                  :email/digested-at (Date.)}])
+            eid (get tempids -1)]
+        (with-redefs [digest/process-email! (fn [& _] (swap! calls inc))]
+          (is (= :ok ((var-get #'main/try-digest!)
+                      {:db-conn conn :source-map {} :sources []}
+                      (d/pull (d/db conn) digest/email-pull-pattern eid)
+                      "<td@test.org>" nil)))
+          (is (zero? @calls) "process-email! must not run again"))))))

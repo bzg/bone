@@ -1,6 +1,7 @@
 (ns bone.ingest-test
   "Unit tests for bone.ingest -- ICS attachment data extraction
   and composite-source dedup."
+  {:clj-kondo/config '{:lint-as {bone.test-helpers/with-db clojure.core/fn}}}
   (:require [clojure.test :refer [deftest is testing]]
             [datalevin.core :as d]
             [bone.ingest :as ingest]
@@ -152,9 +153,6 @@
 ;; so the dedup check must be source-scoped.
 ;; ---------------------------------------------------------------------------
 
-(def ^:private fresh-conn th/setup-db!)
-(def ^:private cleanup! th/teardown!)
-
 (deftest email->txdata-references-header-case
   (doseq [k ["References" "references" "REFERENCES"]]
     (testing (str "header written as " k)
@@ -191,45 +189,39 @@
 
 (deftest store-email!-dedup-by-message-id
   (testing "same id on different sources is NOT a collision"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (is (true? (ingest/store-email! conn
-                                        (minimal-msg {:id "42" :mid "<m1@x>"})
-                                        {:source "src-a"})))
-        (is (true? (ingest/store-email! conn
-                                        (minimal-msg {:id "42" :mid "<m2@x>"})
-                                        {:source "src-b"})))
-        (let [db (d/db conn)
-              cnt (count (d/q '[:find [?e ...] :where [?e :email/message-id]] db))]
-          (is (= 2 cnt) "both emails stored"))
-        (finally (cleanup! setup)))))
+    (th/with-db [conn]
+      (is (true? (ingest/store-email! conn
+                                      (minimal-msg {:id "42" :mid "<m1@x>"})
+                                      {:source "src-a"})))
+      (is (true? (ingest/store-email! conn
+                                      (minimal-msg {:id "42" :mid "<m2@x>"})
+                                      {:source "src-b"})))
+      (let [db (d/db conn)
+            cnt (count (d/q '[:find [?e ...] :where [?e :email/message-id]] db))]
+        (is (= 2 cnt) "both emails stored"))))
 
   (testing "same id on the same source with another Message-ID is a new email
             (UID reused by a second mailbox or after a UIDVALIDITY reset)"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (is (true? (ingest/store-email! conn
-                                        (minimal-msg {:id "42" :mid "<m1@x>"})
-                                        {:source "src-a"})))
-        (is (true? (ingest/store-email! conn
-                                        (minimal-msg {:id "42" :mid "<m3@x>"})
-                                        {:source "src-a"})))
-        (finally (cleanup! setup)))))
+    (th/with-db [conn]
+      (is (true? (ingest/store-email! conn
+                                      (minimal-msg {:id "42" :mid "<m1@x>"})
+                                      {:source "src-a"})))
+      (is (true? (ingest/store-email! conn
+                                      (minimal-msg {:id "42" :mid "<m3@x>"})
+                                      {:source "src-a"})))))
 
   (testing "same Message-ID on different sources is dropped as a dup (mid is globally unique)"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (is (true? (ingest/store-email! conn
-                                        (minimal-msg {:id "42" :mid "<shared@x>"})
-                                        {:source "src-a"})))
-        (let [r (ingest/store-email! conn
-                                     (minimal-msg {:id "99" :mid "<shared@x>"})
-                                     {:source "src-b"})]
-          ;; store-email! returns false on dup Message-ID -- that's the
-          ;; intended branch ("re-process the existing entity"), not an
-          ;; error.
-          (is (false? r)))
-        (finally (cleanup! setup))))))
+    (th/with-db [conn]
+      (is (true? (ingest/store-email! conn
+                                      (minimal-msg {:id "42" :mid "<shared@x>"})
+                                      {:source "src-a"})))
+      (let [r (ingest/store-email! conn
+                                   (minimal-msg {:id "99" :mid "<shared@x>"})
+                                   {:source "src-b"})]
+        ;; store-email! returns false on dup Message-ID -- that's the
+        ;; intended branch ("re-process the existing entity"), not an
+        ;; error.
+        (is (false? r))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Undigested email ids -- Maildir catch-up re-presents these so a
@@ -238,23 +230,21 @@
 
 (deftest undigested-email-ids-tracks-digested-at
   (testing "stored emails without :email/digested-at are reported"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (is (= #{} (ingest/undigested-email-ids conn)) "empty DB => empty set")
-        (is (true? (ingest/store-email! conn
-                                        (minimal-msg {:id "u1" :mid "<u1@x>"})
-                                        {:source "src-a"})))
-        (is (true? (ingest/store-email! conn
-                                        (minimal-msg {:id "u2" :mid "<u2@x>"})
-                                        {:source "src-a"})))
-        (is (= #{"u1" "u2"} (ingest/undigested-email-ids conn)))
-        ;; Stamping one as digested drops it from the set.
-        (let [eid (d/q '[:find ?e . :in $ ?id :where [?e :email/id ?id]]
-                       (d/db conn) "u1")]
-          (d/transact! conn [{:db/id eid
-                              :email/digested-at (java.util.Date.)}]))
-        (is (= #{"u2"} (ingest/undigested-email-ids conn)))
-        (finally (cleanup! setup))))))
+    (th/with-db [conn]
+      (is (= #{} (ingest/undigested-email-ids conn)) "empty DB => empty set")
+      (is (true? (ingest/store-email! conn
+                                      (minimal-msg {:id "u1" :mid "<u1@x>"})
+                                      {:source "src-a"})))
+      (is (true? (ingest/store-email! conn
+                                      (minimal-msg {:id "u2" :mid "<u2@x>"})
+                                      {:source "src-a"})))
+      (is (= #{"u1" "u2"} (ingest/undigested-email-ids conn)))
+      ;; Stamping one as digested drops it from the set.
+      (let [eid (d/q '[:find ?e . :in $ ?id :where [?e :email/id ?id]]
+                     (d/db conn) "u1")]
+        (d/transact! conn [{:db/id eid
+                            :email/digested-at (java.util.Date.)}]))
+      (is (= #{"u2"} (ingest/undigested-email-ids conn))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Per-mailbox watermarks -- multi-mailbox isolation
@@ -262,58 +252,50 @@
 
 (deftest watermarks-are-scoped-per-mailbox
   (testing "IMAP UID watermark is independent across mailboxes"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (is (= 0 (ingest/max-imap-uid conn "alpha")))
-        (is (= 0 (ingest/max-imap-uid conn "beta")))
-        (ingest/save-imap-uid! conn "alpha" 42)
-        (ingest/save-imap-uid! conn "beta" 7)
-        (is (= 42 (ingest/max-imap-uid conn "alpha")))
-        (is (= 7  (ingest/max-imap-uid conn "beta")))
-        ;; Updating one doesn't disturb the other.
-        (ingest/save-imap-uid! conn "alpha" 100)
-        (is (= 100 (ingest/max-imap-uid conn "alpha")))
-        (is (= 7   (ingest/max-imap-uid conn "beta")))
-        (finally (cleanup! setup)))))
+    (th/with-db [conn]
+      (is (= 0 (ingest/max-imap-uid conn "alpha")))
+      (is (= 0 (ingest/max-imap-uid conn "beta")))
+      (ingest/save-imap-uid! conn "alpha" 42)
+      (ingest/save-imap-uid! conn "beta" 7)
+      (is (= 42 (ingest/max-imap-uid conn "alpha")))
+      (is (= 7  (ingest/max-imap-uid conn "beta")))
+      ;; Updating one doesn't disturb the other.
+      (ingest/save-imap-uid! conn "alpha" 100)
+      (is (= 100 (ingest/max-imap-uid conn "alpha")))
+      (is (= 7   (ingest/max-imap-uid conn "beta")))))
 
   (testing "UIDVALIDITY is tracked per mailbox; reset clears only its own UID"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (ingest/save-imap-uid! conn "alpha" 50)
-        (ingest/save-imap-uid! conn "beta" 80)
-        (is (= :stamped (ingest/sync-uid-validity! conn "alpha" 1000)))
-        (is (= :stamped (ingest/sync-uid-validity! conn "beta" 2000)))
-        (is (= :match   (ingest/sync-uid-validity! conn "alpha" 1000)))
-        ;; Bumping alpha's UIDVALIDITY resets alpha's UID, leaves beta alone.
-        (is (= :reset   (ingest/sync-uid-validity! conn "alpha" 1001)))
-        (is (= 0  (ingest/max-imap-uid conn "alpha")))
-        (is (= 80 (ingest/max-imap-uid conn "beta")))
-        (finally (cleanup! setup)))))
+    (th/with-db [conn]
+      (ingest/save-imap-uid! conn "alpha" 50)
+      (ingest/save-imap-uid! conn "beta" 80)
+      (is (= :stamped (ingest/sync-uid-validity! conn "alpha" 1000)))
+      (is (= :stamped (ingest/sync-uid-validity! conn "beta" 2000)))
+      (is (= :match   (ingest/sync-uid-validity! conn "alpha" 1000)))
+      ;; Bumping alpha's UIDVALIDITY resets alpha's UID, leaves beta alone.
+      (is (= :reset   (ingest/sync-uid-validity! conn "alpha" 1001)))
+      (is (= 0  (ingest/max-imap-uid conn "alpha")))
+      (is (= 80 (ingest/max-imap-uid conn "beta")))))
 
   (testing "Maildir init flag and seen-ids baseline are scoped per mailbox"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (is (false? (ingest/maildir-init-done? conn "alpha")))
-        (is (false? (ingest/maildir-init-done? conn "beta")))
-        (ingest/mark-ids-seen! conn "alpha" ["m1" "m2"])
-        (ingest/set-maildir-init-done! conn "alpha")
-        (is (= #{"m1" "m2"} (ingest/seen-maildir-ids conn "alpha")))
-        (is (= #{}          (ingest/seen-maildir-ids conn "beta")))
-        (is (true?  (ingest/maildir-init-done? conn "alpha")))
-        (is (false? (ingest/maildir-init-done? conn "beta")))
-        ;; Seeding beta separately leaves alpha's baseline intact.
-        (ingest/mark-ids-seen! conn "beta" ["x1"])
-        (is (= #{"m1" "m2"} (ingest/seen-maildir-ids conn "alpha")))
-        (is (= #{"x1"}      (ingest/seen-maildir-ids conn "beta")))
-        (finally (cleanup! setup)))))
+    (th/with-db [conn]
+      (is (false? (ingest/maildir-init-done? conn "alpha")))
+      (is (false? (ingest/maildir-init-done? conn "beta")))
+      (ingest/mark-ids-seen! conn "alpha" ["m1" "m2"])
+      (ingest/set-maildir-init-done! conn "alpha")
+      (is (= #{"m1" "m2"} (ingest/seen-maildir-ids conn "alpha")))
+      (is (= #{}          (ingest/seen-maildir-ids conn "beta")))
+      (is (true?  (ingest/maildir-init-done? conn "alpha")))
+      (is (false? (ingest/maildir-init-done? conn "beta")))
+      ;; Seeding beta separately leaves alpha's baseline intact.
+      (ingest/mark-ids-seen! conn "beta" ["x1"])
+      (is (= #{"m1" "m2"} (ingest/seen-maildir-ids conn "alpha")))
+      (is (= #{"x1"}      (ingest/seen-maildir-ids conn "beta")))))
 
   (testing "mark-ids-seen! accumulates across successive calls (cardinality/many)"
-    (let [{:keys [conn] :as setup} (fresh-conn)]
-      (try
-        (ingest/mark-ids-seen! conn "alpha" ["m1" "m2"])
-        (ingest/mark-ids-seen! conn "alpha" ["m3"])
-        (is (= #{"m1" "m2" "m3"} (ingest/seen-maildir-ids conn "alpha")))
-        ;; Re-asserting an existing id is a no-op (still the same set).
-        (ingest/mark-ids-seen! conn "alpha" ["m2"])
-        (is (= #{"m1" "m2" "m3"} (ingest/seen-maildir-ids conn "alpha")))
-        (finally (cleanup! setup))))))
+    (th/with-db [conn]
+      (ingest/mark-ids-seen! conn "alpha" ["m1" "m2"])
+      (ingest/mark-ids-seen! conn "alpha" ["m3"])
+      (is (= #{"m1" "m2" "m3"} (ingest/seen-maildir-ids conn "alpha")))
+      ;; Re-asserting an existing id is a no-op (still the same set).
+      (ingest/mark-ids-seen! conn "alpha" ["m2"])
+      (is (= #{"m1" "m2" "m3"} (ingest/seen-maildir-ids conn "alpha"))))))

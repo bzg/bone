@@ -1,5 +1,6 @@
 (ns bone.expire-test
   "Tests for bone.expire -- rule-based report expiry."
+  {:clj-kondo/config '{:lint-as {bone.test-helpers/with-db clojure.core/fn}}}
   (:require [clojure.test :refer [deftest is testing]]
             [datalevin.core :as d]
             [bone.lookup :as lookup]
@@ -21,8 +22,6 @@
   [n]
   (Date. (+ (.getTime (Date.)) (* n 86400000))))
 
-(def ^:private setup-db! th/setup-db!)
-(def ^:private teardown! th/teardown!)
 (def ^:private insert-email! th/insert-email!)
 (def ^:private insert-report! th/insert-report!)
 
@@ -63,192 +62,174 @@
                                       ["10d" :bug 5 false]
                                       [10 :announcement 15 true]
                                       ["2w" :release 20 true]]]
-      (let [{:keys [conn] :as ctx} (setup-db!)
-            source-map {"test" {:expiry {rtype {:inactive-after rule}}}}
-            eid (insert-email! conn {:mid "<d@test>" :date-sent (days-ago age)})
-            _   (insert-report! conn {:mid "<d@test>" :type rtype :email-eid eid})]
-        (expire/expire-reports! conn source-map)
-        (is (= closed? (report-closed? conn "<d@test>"))
-            (pr-str rule rtype age))
-        (teardown! ctx))))
+      (th/with-db [conn]
+        (let [source-map {"test" {:expiry {rtype {:inactive-after rule}}}}
+              eid (insert-email! conn {:mid "<d@test>" :date-sent (days-ago age)})
+              _   (insert-report! conn {:mid "<d@test>" :type rtype :email-eid eid})]
+          (expire/expire-reports! conn source-map)
+          (is (= closed? (report-closed? conn "<d@test>"))
+              (pr-str rule rtype age))))))
 
   (testing "Delay computed from last descendant, not founding email"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"10d"}}}}
-          eid (insert-email! conn {:mid "<old-thread@test>" :date-sent (days-ago 30)})
-          rid (insert-report! conn {:mid "<old-thread@test>" :type :bug :email-eid eid})
-          ;; Recent reply resets the clock
-          reply-eid (insert-email! conn {:mid "<recent-reply@test>"
-                                          :from "someone@test.org"
-                                          :date-sent (days-ago 3)})]
-      (add-descendant! conn rid reply-eid)
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<old-thread@test>")))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"10d"}}}}
+            eid (insert-email! conn {:mid "<old-thread@test>" :date-sent (days-ago 30)})
+            rid (insert-report! conn {:mid "<old-thread@test>" :type :bug :email-eid eid})
+            ;; Recent reply resets the clock
+            reply-eid (insert-email! conn {:mid "<recent-reply@test>"
+                                            :from "someone@test.org"
+                                            :date-sent (days-ago 3)})]
+        (add-descendant! conn rid reply-eid)
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<old-thread@test>")))))))
 
 (deftest max-status-test
   (testing "Unacked unowned report (score=0) expires when max-status=0"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 0}}}}
-          eid (insert-email! conn {:mid "<s0-yes@test>" :date-sent (days-ago 10)})
-          _   (insert-report! conn {:mid "<s0-yes@test>" :type :bug :email-eid eid})]
-      (expire/expire-reports! conn source-map)
-      (is (report-closed? conn "<s0-yes@test>"))
-      (teardown! ctx)))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 0}}}}
+            eid (insert-email! conn {:mid "<s0-yes@test>" :date-sent (days-ago 10)})
+            _   (insert-report! conn {:mid "<s0-yes@test>" :type :bug :email-eid eid})]
+        (expire/expire-reports! conn source-map)
+        (is (report-closed? conn "<s0-yes@test>")))))
 
   (testing "Acked report (score=1) does NOT expire when max-status=0"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 0}}}}
-          eid (insert-email! conn {:mid "<s1-no@test>" :date-sent (days-ago 10)})
-          rid (insert-report! conn {:mid "<s1-no@test>" :type :bug :email-eid eid})
-          ack-eid (insert-email! conn {:mid "<ack@test>" :from "maint@test.org"})
-          _   (set-report-state! conn rid ack-eid [:report/acked])]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<s1-no@test>")))
-      (teardown! ctx)))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 0}}}}
+            eid (insert-email! conn {:mid "<s1-no@test>" :date-sent (days-ago 10)})
+            rid (insert-report! conn {:mid "<s1-no@test>" :type :bug :email-eid eid})
+            ack-eid (insert-email! conn {:mid "<ack@test>" :from "maint@test.org"})
+            _   (set-report-state! conn rid ack-eid [:report/acked])]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<s1-no@test>"))))))
 
   (testing "Owned report (score=2) does NOT expire when max-status=1"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 1}}}}
-          eid (insert-email! conn {:mid "<s2-no@test>" :date-sent (days-ago 10)})
-          rid (insert-report! conn {:mid "<s2-no@test>" :type :bug :email-eid eid})
-          own-eid (insert-email! conn {:mid "<own@test>" :from "maint@test.org"})
-          _   (set-report-state! conn rid own-eid [:report/owned])]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<s2-no@test>")))
-      (teardown! ctx)))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 1}}}}
+            eid (insert-email! conn {:mid "<s2-no@test>" :date-sent (days-ago 10)})
+            rid (insert-report! conn {:mid "<s2-no@test>" :type :bug :email-eid eid})
+            own-eid (insert-email! conn {:mid "<own@test>" :from "maint@test.org"})
+            _   (set-report-state! conn rid own-eid [:report/owned])]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<s2-no@test>"))))))
 
   (testing "Acked report (score=1) expires when max-status=1"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 1}}}}
-          eid (insert-email! conn {:mid "<s1-yes@test>" :date-sent (days-ago 10)})
-          rid (insert-report! conn {:mid "<s1-yes@test>" :type :bug :email-eid eid})
-          ack-eid (insert-email! conn {:mid "<ack2@test>" :from "maint@test.org"})
-          _   (set-report-state! conn rid ack-eid [:report/acked])]
-      (expire/expire-reports! conn source-map)
-      (is (report-closed? conn "<s1-yes@test>"))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 1}}}}
+            eid (insert-email! conn {:mid "<s1-yes@test>" :date-sent (days-ago 10)})
+            rid (insert-report! conn {:mid "<s1-yes@test>" :type :bug :email-eid eid})
+            ack-eid (insert-email! conn {:mid "<ack2@test>" :from "maint@test.org"})
+            _   (set-report-state! conn rid ack-eid [:report/acked])]
+        (expire/expire-reports! conn source-map)
+        (is (report-closed? conn "<s1-yes@test>"))))))
 
 (deftest max-priority-test
   (testing "Non-urgent non-important report (priority=0) expires when max-priority >= 0"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-priority 0}}}}
-          eid (insert-email! conn {:mid "<p0@test>" :date-sent (days-ago 10)})
-          _   (insert-report! conn {:mid "<p0@test>" :type :bug :email-eid eid})]
-      (expire/expire-reports! conn source-map)
-      (is (report-closed? conn "<p0@test>"))
-      (teardown! ctx)))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-priority 0}}}}
+            eid (insert-email! conn {:mid "<p0@test>" :date-sent (days-ago 10)})
+            _   (insert-report! conn {:mid "<p0@test>" :type :bug :email-eid eid})]
+        (expire/expire-reports! conn source-map)
+        (is (report-closed? conn "<p0@test>")))))
 
   (testing "Urgent report (priority=2) does NOT expire when max-priority=0"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-priority 0}}}}
-          eid (insert-email! conn {:mid "<p2@test>" :date-sent (days-ago 10)})
-          rid (insert-report! conn {:mid "<p2@test>" :type :bug :email-eid eid})
-          urg-eid (insert-email! conn {:mid "<urg@test>" :from "maint@test.org"})
-          _   (set-report-state! conn rid urg-eid [:report/urgent])]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<p2@test>")))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-priority 0}}}}
+            eid (insert-email! conn {:mid "<p2@test>" :date-sent (days-ago 10)})
+            rid (insert-report! conn {:mid "<p2@test>" :type :bug :email-eid eid})
+            urg-eid (insert-email! conn {:mid "<urg@test>" :from "maint@test.org"})
+            _   (set-report-state! conn rid urg-eid [:report/urgent])]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<p2@test>")))))))
 
 (deftest after-deadline-test
   ;; Past and future deadlines are covered by deadline-day-is-inclusive-test.
   (testing "Report with :inactive-after :deadline but no deadline is NOT expired"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after :deadline}}}}
-          eid (insert-email! conn {:mid "<dl-none@test>" :date-sent (days-ago 100)})
-          _   (insert-report! conn {:mid "<dl-none@test>" :type :bug :email-eid eid})]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<dl-none@test>")))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after :deadline}}}}
+            eid (insert-email! conn {:mid "<dl-none@test>" :date-sent (days-ago 100)})
+            _   (insert-report! conn {:mid "<dl-none@test>" :type :bug :email-eid eid})]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<dl-none@test>")))))))
 
 (deftest fixed-date-rule-test
   ;; Past and future dates are covered by deadline-day-is-inclusive-test.
   (testing "Calendar-invalid ISO date expires nothing (rule skipped)"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after "2026-02-30"}}}}
-          eid (insert-email! conn {:mid "<date-bad@test>" :date-sent (days-ago 100)})
-          _   (insert-report! conn {:mid "<date-bad@test>" :type :bug :email-eid eid})]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<date-bad@test>")))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after "2026-02-30"}}}}
+            eid (insert-email! conn {:mid "<date-bad@test>" :date-sent (days-ago 100)})
+            _   (insert-report! conn {:mid "<date-bad@test>" :type :bug :email-eid eid})]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<date-bad@test>")))))))
 
 (deftest combined-rules-test
   (testing "All conditions met -- expires"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d"
-                                                 :max-status 0
-                                                 :max-priority 0}}}}
-          eid (insert-email! conn {:mid "<combo-yes@test>" :date-sent (days-ago 10)
-                                   :from "reporter@test.org"})
-          rid (insert-report! conn {:mid "<combo-yes@test>" :type :bug :email-eid eid})
-          reply (insert-email! conn {:mid "<combo-reply@test>"
-                                     :from "other@test.org"
-                                     :date-sent (days-ago 8)})]
-      (add-descendant! conn rid reply)
-      (expire/expire-reports! conn source-map)
-      (is (report-closed? conn "<combo-yes@test>"))
-      ;; Each failing condition alone is covered by max-priority-test
-      ;; and max-status-test; rule-matches? is a plain `and`.
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d"
+                                                   :max-status 0
+                                                   :max-priority 0}}}}
+            eid (insert-email! conn {:mid "<combo-yes@test>" :date-sent (days-ago 10)
+                                     :from "reporter@test.org"})
+            rid (insert-report! conn {:mid "<combo-yes@test>" :type :bug :email-eid eid})
+            reply (insert-email! conn {:mid "<combo-reply@test>"
+                                       :from "other@test.org"
+                                       :date-sent (days-ago 8)})]
+        (add-descendant! conn rid reply)
+        (expire/expire-reports! conn source-map)
+        (is (report-closed? conn "<combo-yes@test>"))))))
 
 (deftest no-expiry-rule-test
   (testing "Report type with no expiry rule is never expired"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:announcement {:inactive-after"5d"}}}}
-          eid (insert-email! conn {:mid "<norule@test>" :date-sent (days-ago 100)})
-          _   (insert-report! conn {:mid "<norule@test>" :type :bug :email-eid eid})]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<norule@test>")))
-      (teardown! ctx)))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:announcement {:inactive-after"5d"}}}}
+            eid (insert-email! conn {:mid "<norule@test>" :date-sent (days-ago 100)})
+            _   (insert-report! conn {:mid "<norule@test>" :type :bug :email-eid eid})]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<norule@test>"))))))
 
   (testing "Source with no expiry config -- nothing expires"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {}}
-          eid (insert-email! conn {:mid "<nocfg@test>" :date-sent (days-ago 100)})
-          _   (insert-report! conn {:mid "<nocfg@test>" :type :bug :email-eid eid})]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<nocfg@test>")))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {}}
+            eid (insert-email! conn {:mid "<nocfg@test>" :date-sent (days-ago 100)})
+            _   (insert-report! conn {:mid "<nocfg@test>" :type :bug :email-eid eid})]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<nocfg@test>")))))))
 
 (deftest explicit-expiry-date-test
   (testing "Report with explicit :report/expiry in the past expires regardless of rules"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          ;; No expiry rules configured for this source
-          source-map {"test" {}}
-          eid (insert-email! conn {:mid "<explicit-yes@test>" :date-sent (days-ago 5)})
-          rid (insert-report! conn {:mid "<explicit-yes@test>" :type :bug :email-eid eid})
-          _   (d/transact! conn [[:db/add rid :report/expiry-value (days-ago 2)]])]
-      (expire/expire-reports! conn source-map)
-      (is (report-closed? conn "<explicit-yes@test>"))
-      (teardown! ctx)))
+    (th/with-db [conn]
+      (let [;; No expiry rules configured for this source
+            source-map {"test" {}}
+            eid (insert-email! conn {:mid "<explicit-yes@test>" :date-sent (days-ago 5)})
+            rid (insert-report! conn {:mid "<explicit-yes@test>" :type :bug :email-eid eid})
+            _   (d/transact! conn [[:db/add rid :report/expiry-value (days-ago 2)]])]
+        (expire/expire-reports! conn source-map)
+        (is (report-closed? conn "<explicit-yes@test>")))))
 
   (testing "Report with explicit :report/expiry in the future does NOT expire"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"1d"}}}}
-          eid (insert-email! conn {:mid "<explicit-no@test>" :date-sent (days-ago 10)})
-          rid (insert-report! conn {:mid "<explicit-no@test>" :type :bug :email-eid eid})
-          ;; Explicit expiry in the future overrides the global rule that would expire it
-          _   (d/transact! conn [[:db/add rid :report/expiry-value (days-from-now 30)]])]
-      (expire/expire-reports! conn source-map)
-      (is (not (report-closed? conn "<explicit-no@test>")))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"1d"}}}}
+            eid (insert-email! conn {:mid "<explicit-no@test>" :date-sent (days-ago 10)})
+            rid (insert-report! conn {:mid "<explicit-no@test>" :type :bug :email-eid eid})
+            ;; Explicit expiry in the future overrides the global rule that would expire it
+            _   (d/transact! conn [[:db/add rid :report/expiry-value (days-from-now 30)]])]
+        (expire/expire-reports! conn source-map)
+        (is (not (report-closed? conn "<explicit-no@test>")))))))
 
 (deftest already-closed-not-expired-test
   (testing "Already closed report is not expired again"
-    (let [{:keys [conn] :as ctx} (setup-db!)
-          source-map {"test" {:expiry {:bug {:inactive-after"5d"}}}}
-          eid (insert-email! conn {:mid "<closed@test>" :date-sent (days-ago 10)})
-          rid (insert-report! conn {:mid "<closed@test>" :type :bug :email-eid eid})
-          close-eid (insert-email! conn {:mid "<close-ev@test>" :from "maint@test.org"})
-          _   (d/transact! conn [{:db/id rid
-                                  :report/closed close-eid
-                                  :report/close-reason :resolved}])]
-      (expire/expire-reports! conn source-map)
-      ;; Still closed with original reason, not overwritten to :expired
-      (is (= :resolved (:report/close-reason
-                          (d/pull (d/db conn) [:report/close-reason]
-                                  (lookup/report-eid (d/db conn) "<closed@test>")))))
-      (teardown! ctx))))
+    (th/with-db [conn]
+      (let [source-map {"test" {:expiry {:bug {:inactive-after"5d"}}}}
+            eid (insert-email! conn {:mid "<closed@test>" :date-sent (days-ago 10)})
+            rid (insert-report! conn {:mid "<closed@test>" :type :bug :email-eid eid})
+            close-eid (insert-email! conn {:mid "<close-ev@test>" :from "maint@test.org"})
+            _   (d/transact! conn [{:db/id rid
+                                    :report/closed close-eid
+                                    :report/close-reason :resolved}])]
+        (expire/expire-reports! conn source-map)
+        ;; Still closed with original reason, not overwritten to :expired
+        (is (= :resolved (:report/close-reason
+                            (d/pull (d/db conn) [:report/close-reason]
+                                    (lookup/report-eid (d/db conn) "<closed@test>")))))))))
 
 (defn- utc-midnight
   "UTC midnight, n days from today, as Deadline: and Expiry: are stored."
@@ -259,29 +240,27 @@
 (deftest deadline-day-is-inclusive-test
   (testing "a deadline or expiry passes once its day is over"
     (doseq [[n closed?] [[0 false] [-1 true]]]
-      (let [{:keys [conn] :as ctx} (setup-db!)
-            source-map {"test" {:expiry {:bug {:inactive-after :deadline}}}}
-            e1 (insert-email! conn {:mid "<dl@test>" :date-sent (days-ago 10)})
-            r1 (insert-report! conn {:mid "<dl@test>" :type :bug :email-eid e1})
-            e2 (insert-email! conn {:mid "<ex@test>" :date-sent (days-ago 10)})
-            r2 (insert-report! conn {:mid "<ex@test>" :type :bug :email-eid e2})]
-        (d/transact! conn [[:db/add r1 :report/deadline-value (utc-midnight n)]
-                           [:db/add r2 :report/expiry-value (utc-midnight n)]])
-        (expire/expire-reports! conn source-map)
-        (is (= closed? (report-closed? conn "<dl@test>")) (str "Deadline: day " n))
-        (is (= closed? (report-closed? conn "<ex@test>")) (str "Expiry: day " n))
-        (teardown! ctx))))
+      (th/with-db [conn]
+        (let [source-map {"test" {:expiry {:bug {:inactive-after :deadline}}}}
+              e1 (insert-email! conn {:mid "<dl@test>" :date-sent (days-ago 10)})
+              r1 (insert-report! conn {:mid "<dl@test>" :type :bug :email-eid e1})
+              e2 (insert-email! conn {:mid "<ex@test>" :date-sent (days-ago 10)})
+              r2 (insert-report! conn {:mid "<ex@test>" :type :bug :email-eid e2})]
+          (d/transact! conn [[:db/add r1 :report/deadline-value (utc-midnight n)]
+                             [:db/add r2 :report/expiry-value (utc-midnight n)]])
+          (expire/expire-reports! conn source-map)
+          (is (= closed? (report-closed? conn "<dl@test>")) (str "Deadline: day " n))
+          (is (= closed? (report-closed? conn "<ex@test>")) (str "Expiry: day " n))))))
 
   (testing "an ISO date in an :inactive-after rule is inclusive too"
     (let [today (java.time.LocalDate/now java.time.ZoneOffset/UTC)]
       (doseq [[date closed?] [[(str today) false]
                               [(str (.minusDays today 1)) true]]]
-        (let [{:keys [conn] :as ctx} (setup-db!)
-              mid (str "<rule-" date "@test>")
-              source-map {"test" {:expiry {:bug {:inactive-after date}}}}
-              eid (insert-email! conn {:mid mid :date-sent (days-ago 10)})
-              _   (insert-report! conn {:mid mid :type :bug :email-eid eid})]
-          (expire/expire-reports! conn source-map)
-          (is (= closed? (report-closed? conn mid))
-              (str ":inactive-after " date))
-          (teardown! ctx))))))
+        (th/with-db [conn]
+          (let [mid (str "<rule-" date "@test>")
+                source-map {"test" {:expiry {:bug {:inactive-after date}}}}
+                eid (insert-email! conn {:mid mid :date-sent (days-ago 10)})
+                _   (insert-report! conn {:mid mid :type :bug :email-eid eid})]
+            (expire/expire-reports! conn source-map)
+            (is (= closed? (report-closed? conn mid))
+                (str ":inactive-after " date))))))))
