@@ -421,6 +421,48 @@
       (is (= (mid "f") (:report/message-id (superseded-by-target g))))
       (is (related? conn "g" "f")))))
 
+(deftest a-mail-opening-a-report-annotates-it-but-does-not-change-its-state
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["p" "user" "[PATCH] ox-html: fix links"
+                    (str "Handle nil.\n\nFixed the regression introduced in 9.7.\n---\n" a-diff)]
+                   ["b" "user" "[BUG] Export fails"
+                    "Owned by nobody yet.\nClosed source tools are not affected.\nUrgent.\nDeadline: 2026-06-01\n"]
+                   ["q" "user" "[POLL] Drop Emacs 27?" "+1\n"]
+                   ["o" "user" "[BUG] Old report" "Old.\n"]
+                   ["n" "user" "[BUG] New report" "Superseded-by: <o@test.org>\nRelated-to: <b@test.org>\n"])
+    (testing "a commit message starting a line with a closing word does not close its patch"
+      (is (nil? (:report/closed (report conn "p")))))
+    (testing "triggers of the opening mail are ignored, its annotations apply"
+      (let [r (report conn "b")]
+        (is (nil? (:report/owned r)))
+        (is (nil? (:report/closed r)))
+        (is (some? (:report/urgent r)))
+        (is (= (common/parse-iso-date "2026-06-01") (:report/deadline-value r)))))
+    (testing "the author of a request does not vote by opening it"
+      (is (empty? (get-votes (d/db conn) (mid "q")))))
+    (testing "a new report cannot declare itself superseded, but can relate itself"
+      (is (nil? (:report/closed (report conn "n"))))
+      (is (related? conn "n" "b")))))
+
+(deftest a-mail-without-author-carries-no-command
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["b" "user" "[BUG] One" "First.\n"]
+                   ["y" "user" "[BUG] Two" "Second.\n"])
+    (store-and-process! conn
+                        (dissoc (mk-email {:mid (mid "r") :subject "Re: [BUG] One"
+                                           :date #inst "2026-06-01" :in-reply-to (mid "b")
+                                           :refs [(mid "b")]
+                                           :body "Duplicate-of: <y@test.org>\nRelated-to: <y@test.org>\nClosed.\n"})
+                                :email/from-address :email/author-address)
+                        "direct")
+    (let [r (report conn "b")]
+      (is (= [(mid "r")] (mapv :email/message-id (:report/descendants r)))
+          "the reply is threaded")
+      (is (nil? (:report/closed r)) "but none of its commands apply")
+      (is (not (related? conn "b" "y"))))))
+
 ;; ---------------------------------------------------------------------------
 ;; Who may do what, and through which channel
 ;; ---------------------------------------------------------------------------
@@ -526,8 +568,9 @@
         (is (= "carol@test.org" (:report/owned-address r)))))
     (testing "an owner already set is kept"
       (digest-mails! conn "direct"
-                     ["o"  "admin" "[BUG] Starvation" "Acked.\nOwned-by: admin@test.org\n"]
-                     ["o1" "fixer" "Re: [BUG] Starvation" "A fix.\n"
+                     ["o"  "user"  "[BUG] Starvation" "Starves.\n"]
+                     ["o1" "admin" "Re: [BUG] Starvation" "Owned.\n" :re "o"]
+                     ["o2" "fixer" "Re: [BUG] Starvation" "A fix.\n"
                       :re "o" :attachments (patch-file "fix-starvation.patch")])
       (is (= "admin@test.org" (:report/owned-address (report conn "o")))))
     (testing "a root [BUG] with a patch attached credits nobody, and keeps the patch"

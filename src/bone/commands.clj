@@ -1136,6 +1136,7 @@
   see `command-plan`."
   [line-filter]
   (case line-filter
+    :annotations   #(= :annotation (:kind (commands-by-id (:id %))))
     :carrier-only  #(contains? carrier-eligible-ids (:id %))
     :no-carrier    #(not (contains? carrier-eligible-ids (:id %)))
     :no-cross-refs #(not (contains? cross-ref-line-ids (:id %)))
@@ -1158,6 +1159,11 @@
 
   `line-filter`:
     nil            -- process every command.
+    :annotations   -- ONLY the commands of :kind :annotation in the
+                      registry (no trigger, vote or implicit ack/own):
+                      a mail opening a report outside any report's
+                      thread annotates its own report, but a state
+                      change never acts on the mail carrying it.
     :carrier-only  -- ONLY `carrier-eligible-ids` lines (no words,
                       votes, implicit ack/own): the report-creating
                       reply applies Supersedes:/Related-to: to its own
@@ -1169,6 +1175,7 @@
                       closure relations still go through)."
   [report report-type email source-cfg is-maintainer? line-filter]
   (let [carrier-only?  (= :carrier-only line-filter)
+        annotations?   (= :annotations line-filter)
         body-text      (common/email-body-text email)
         from-addr      (:email/author-address email)
         src-cmds       (build-source-commands source-cfg)
@@ -1185,8 +1192,12 @@
         ;; new report -- words, votes, implicit ack/own all go to the
         ;; thread parent through the sibling :no-carrier call.
         body-words     (when-not carrier-only?
-                         (detect-words report-type body-text src-cmds))
+                         (cond->> (detect-words report-type body-text src-cmds)
+                           annotations?
+                           (into {} (filter #(= :annotation
+                                                (:kind (attr->word-cmd (key %))))))))
         implicit       (when (and (not carrier-only?)
+                                  (not annotations?)
                                   (contains? #{:bug :request} report-type)
                                   (common/patch-triggers? source-cfg)
                                   (:email/in-reply-to email)
@@ -1212,7 +1223,7 @@
      :words   words
      :denied  (:denied typed)
      :lines   lines
-     :vote    (when (and (not closed?) (not carrier-only?)
+     :vote    (when (and (not closed?) (not carrier-only?) (not annotations?)
                          (= :request report-type) from-addr)
                 (detect-vote body-text))}))
 

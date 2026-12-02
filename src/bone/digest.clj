@@ -871,8 +871,11 @@
 
 (defn- dispatch-commands!
   "Route commands carried by `email` between the new report and the
-  nearest thread parents.
-  - Root mail (no parent): every command applies to the new report.
+  nearest thread parents.  A mail without author address carries no
+  command: every update is credited to an address.
+  - Mail opening a report outside any report's thread: its
+    annotations apply to the new report; its triggers are ignored (a
+    state change never acts on the mail carrying it).
   - Pure reply: every command applies to the nearest report.
   - Reply opening a new report (e.g. fresh `[BUG] ...` as `Re:` of a
     discussion): carrier-eligible relation lines (Supersedes:,
@@ -883,6 +886,10 @@
   (let [creates-report? (some? report-eid)
         has-parents?    (seq nearest-eids)]
     (cond
+      (nil? from-addr)
+      (log/debug "No author address on" (:email/message-id email)
+                 "-- commands ignored")
+
       (and creates-report? has-parents?)
       (do (commands/apply-commands! conn report-eid report-type
                                     email source-map delivery
@@ -893,7 +900,7 @@
 
       creates-report?
       (commands/apply-commands! conn report-eid report-type
-                                email source-map delivery nil)
+                                email source-map delivery :annotations)
 
       has-parents?
       (apply-commands-on-nearest! conn email from-addr source-name
