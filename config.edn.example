@@ -159,9 +159,8 @@
  ;; for 2020 → today), declare multiple :periods entries on the source
  ;; (see below) -- each period carries its own :commands override.
 
- ;; :scope -- :user, :maintainer, or :setter-or-maintainer.
- ;; Last is only valid on :un* directives whose attr is ref-tracked
- ;; (see the manual for the full list of command IDs and defaults).
+ ;; :scope -- :user (anyone, the default) or :maintainer (see the
+ ;; manual for the full list of command IDs).
 
  ;; Restrict detected and exported report types.
  ;; Default: all types. Per-source overrides global.

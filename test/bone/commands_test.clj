@@ -128,8 +128,8 @@
 
 (deftest word-tx-lowercases-address-cache
   (testing "build-word-tx stores :report/*-address lowercased regardless of
-            the sender's from-address casing -- so downstream :setter-or-maintainer
-            comparisons are stable even if the user's MUA rewrites address case"
+            the sender's from-address casing -- so downstream comparisons
+            are stable even if the user's MUA rewrites address case"
     (let [word-result {:report/acked 999}
           [tx _ _] (commands/build-word-tx 42 word-result 999 "Alice@Example.COM" {})]
       (is (some (fn [datom] (= datom [:db/add 42 :report/acked-address "alice@example.com"]))
@@ -277,13 +277,13 @@
                {:id :acked-by :action :set :attr :report/acked
                 :scope :user :email-address "a@b.c"}]
         {:keys [allowed denied]}
-        (commands/partition-lines-by-scope lines (delay {}) "x@y.z" false
+        (commands/partition-lines-by-scope lines false
                                            (constantly true))]
     (is (= [:acked-by] (mapv :id allowed)))
     (is (= [:closed-by] (mapv :id denied)))
     (testing "line-pred applies before the scope split"
       (is (= {:allowed [] :denied []}
-             (commands/partition-lines-by-scope lines (delay {}) "x@y.z" false
+             (commands/partition-lines-by-scope lines false
                                                 (constantly false)))))))
 
 ;; ---------------------------------------------------------------------------
@@ -383,9 +383,9 @@
     (testing "Supersedes and the two unsets"
       (is (= [{:action :set-supersedes :attr :rel/supersedes :target-message-id "<msg@example.com>" :scope :user :id :supersedes}]
              (detect-lines :bug "Supersedes: <msg@example.com>\n")))
-      (is (= [{:action :unset-superseded :attr :rel/supersedes-from :scope :user :id :unsuperseded-by :target-message-id "<msg@example.com>"}]
+      (is (= [{:action :unset-superseded :attr :rel/supersedes :scope :user :id :unsuperseded-by :target-message-id "<msg@example.com>"}]
              (detect-lines :bug "Not superseded-by: <msg@example.com>\n")))
-      (is (= [{:action :unset-supersedes :attr :rel/supersedes-to :scope :user :id :unsupersedes :target-message-id "<msg@example.com>"}]
+      (is (= [{:action :unset-supersedes :attr :rel/supersedes :scope :user :id :unsupersedes :target-message-id "<msg@example.com>"}]
              (detect-lines :bug "Not supersedes: <msg@example.com>\n"))))))
 
 (deftest resolve-commands-test

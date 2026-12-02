@@ -198,53 +198,29 @@
 (def valid-command-ids
   (into #{} (map :id) reg/commands))
 
-;; The :setter-or-maintainer scope is only valid on the unset-style
-;; commands whose target attribute is tracked by a ref to the
-;; pose-email.  The authoritative set is derived from the shared
-;; `bone.commands.registry`.
-(def valid-plain-scopes  #{:user :maintainer})
-(def valid-setter-scopes #{:user :maintainer :setter-or-maintainer})
-
-;; Commands that support a :setter-or-maintainer scope override:
-;; - unset lines keyed on a setter-ref attribute, plus
-;; - explicit relation-backed unsets (:unsuperseded-by, :unsupersedes,
-;;   :unduplicate-of).
-;; All of them default to :scope :user; this set only matters when a
-;; source tightens one back via config.
-(def setter-scoped-command-ids
-  (into #{:unsuperseded-by :unsupersedes :unduplicate-of}
-        (comp (filter #(str/starts-with? (name (:action %)) "unset"))
-              (filter #(contains? reg/setter-ref-attrs (:attr %)))
-              (map :id))
-        reg/commands))
+(def valid-scopes #{:user :maintainer})
 
 ;; Per-source commands (optional).
 ;; Values are maps with any of :words, :scope, :report-types (at least one).
 ;; Each word in :words is a bare string. For historical vocabulary
 ;; evolution, declare multiple :periods entries on the source.
 (s/def ::trigger-words (s/coll-of ::non-blank-string :kind vector? :min-count 1))
-(s/def ::command-scope valid-setter-scopes)
+(s/def ::command-scope valid-scopes)
 (s/def ::command-report-types (s/coll-of valid-report-types :kind set? :min-count 1))
 
 (defn valid-command-value?
-  "Validate a single command override. `cmd-id` is needed because
-  :setter-or-maintainer is only allowed on the commands listed in
-  `setter-scoped-command-ids`."
-  [cmd-id v]
+  "Validate a single command override."
+  [v]
   (and (map? v)
        (seq v)
        (every? #{:words :scope :report-types} (keys v))
        (if (:words v) (s/valid? ::trigger-words (:words v)) true)
-       (if-let [sc (:scope v)]
-         (if (contains? setter-scoped-command-ids cmd-id)
-           (contains? valid-setter-scopes sc)
-           (contains? valid-plain-scopes sc))
-         true)
+       (if (:scope v) (s/valid? ::command-scope (:scope v)) true)
        (if (:report-types v) (s/valid? ::command-report-types (:report-types v)) true)))
 
 (s/def ::commands-map
   (s/and (s/map-of valid-command-ids any?)
-         #(every? (fn [[k v]] (valid-command-value? k v)) %)))
+         #(every? valid-command-value? (vals %))))
 
 (s/def :source/commands ::commands-map)
 
@@ -391,22 +367,17 @@
                              ":report-types")]
 
                        :else
-                       (let [bad-keys   (remove #{:words :scope :report-types} (keys v))
-                             sc         (:scope v)
-                             allows-s-o-m? (contains? setter-scoped-command-ids cmd-id)
-                             allowed-scopes (if allows-s-o-m?
-                                              valid-setter-scopes
-                                              valid-plain-scopes)]
+                       (let [bad-keys (remove #{:words :scope :report-types} (keys v))
+                             sc       (:scope v)]
                          (concat
                           (when (seq bad-keys)
                             [(str "unknown key(s): "
                                   (str/join ", " (map pr-str bad-keys)))])
-                          (when (and sc (not (contains? allowed-scopes sc)))
+                          (when (and sc (not (contains? valid-scopes sc)))
                             [(str ":scope " (pr-str sc)
-                                  " is not valid for " (pr-str cmd-id)
-                                  ". Valid values: "
+                                  " is not valid.  Valid values: "
                                   (str/join ", "
-                                            (map pr-str (sort allowed-scopes))))]))))]
+                                            (map pr-str (sort valid-scopes))))]))))]
           err errs]
       (str where " " (pr-str cmd-id) ": " err))))
 

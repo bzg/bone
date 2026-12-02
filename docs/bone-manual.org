@@ -535,8 +535,7 @@ The same table lives in the code, as =patch-closure-effects= in
 ** All commands
 
 Report commands are open to everyone by default; per-command =:scope=
-overrides in =config.edn= can restrict them to =:maintainer= (or
-=:setter-or-maintainer= for retraction commands).
+overrides in =config.edn= can restrict them to =:maintainer=.
 
 *** The six patterns
 
@@ -1227,18 +1226,12 @@ Each entry is a map with at least one of =:words=, =:scope=,
                       :scope :maintainer}               ;; Restrict to maintainers
            :deadline {:report-types
                       #{:bug :patch :request}}          ;; Restrict to actionables
-           :unclosed {:scope :setter-or-maintainer}}    ;; Override scope only
+           :unclosed {:scope :maintainer}}              ;; Override scope only
 #+end_src
 
 - =:scope= overrides the command's default permission:
   - =:user= -- anyone
   - =:maintainer= -- maintainers only
-  - =:setter-or-maintainer= -- the address that set the attribute, or
-    any maintainer.  It is valid only on unset commands whose attribute
-    BONE tracks by a ref to the pose-email: =:unacked=, =:unowned=,
-    =:unclosed=, =:unurgent=, =:unimportant=, =:untopic=,
-    =:undeadline=, =:unexpiry=, =:unsuperseded-by=, =:unsupersedes=,
-    =:unduplicate-of=; =bb test-config= rejects it elsewhere.
 - =:report-types= replaces the command's default report types (absent
   => registry default).
 - You can override any trigger or annotation listed in

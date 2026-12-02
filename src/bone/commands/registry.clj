@@ -19,11 +19,9 @@
 ;; optional `:param`).
 ;;
 ;; :scope: :user (anyone -- the default everywhere: updates are
-;; auditable and reversible), :maintainer, :setter-or-maintainer (the
-;; address that set the attribute, plus any maintainer; only for unset
-;; commands with a recoverable setter).  No default entry uses the last
-;; two anymore; sources can tighten per command via config.edn
-;; `:commands {<cmd-id> {:scope ...}}`.
+;; auditable and reversible) or :maintainer.  Sources can tighten a
+;; command to :maintainer via config.edn
+;; `:commands {<cmd-id> {:scope :maintainer}}`.
 ;; ---------------------------------------------------------------------------
 
 (def commands
@@ -58,16 +56,14 @@
    {:id :unclosed :kind :trigger :action :unset :attr :report/closed :scope :user
     :syntax "Not closed"}
    ;; Closure relations -- backed by :rel/supersedes / :rel/duplicates;
-   ;; :attr kept for registry shape.  Unsets use a direction-suffixed
-   ;; :attr so `scope-permits?` finds the right setter on a chained
-   ;; report (both directions share the :rel/supersedes schema kind).
+   ;; :attr kept for registry shape.
    {:id :superseded-by    :kind :trigger :action :set-superseded   :attr :rel/supersedes      :scope :user
     :syntax "Superseded-by"     :param :message-id :report-types #{:bug :patch :request}}
-   {:id :unsuperseded-by  :kind :trigger :action :unset-superseded :attr :rel/supersedes-from :scope :user
+   {:id :unsuperseded-by  :kind :trigger :action :unset-superseded :attr :rel/supersedes      :scope :user
     :syntax "Not superseded-by" :param :message-id :report-types #{:bug :patch :request}}
    {:id :duplicate-of    :kind :trigger :action :set-duplicate   :attr :rel/duplicates      :scope :user
     :syntax "Duplicate-of"     :param :message-id :report-types #{:bug :patch :request}}
-   {:id :unduplicate-of  :kind :trigger :action :unset-duplicate :attr :rel/duplicates-from :scope :user
+   {:id :unduplicate-of  :kind :trigger :action :unset-duplicate :attr :rel/duplicates      :scope :user
     :syntax "Not duplicate-of" :param :message-id :report-types #{:bug :patch :request}}
 
    ;; --- Annotations: property-set -------------------------------------------
@@ -98,7 +94,7 @@
    ;; current = :rel/to, target = :rel/from = the closed report).
    {:id :supersedes   :kind :annotation :action :set-supersedes   :attr :rel/supersedes    :scope :user
     :syntax "Supersedes"     :param :message-id :report-types #{:bug :patch :request}}
-   {:id :unsupersedes :kind :annotation :action :unset-supersedes :attr :rel/supersedes-to :scope :user
+   {:id :unsupersedes :kind :annotation :action :unset-supersedes :attr :rel/supersedes    :scope :user
     :syntax "Not supersedes" :param :message-id :report-types #{:bug :patch :request}}
    ;; Related-to -- neutral cross-reference (no closure, multi-target,
    ;; symmetric canonicalised by :rel/id).  Multi-target makes a clean

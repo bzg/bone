@@ -486,20 +486,15 @@
                                         close-reason nil))))))
 
 (def ^:private line-pull-pattern
-  ;; Proxy-state attrs as bare refs (setter address comes from their
-  ;; `-address` cache); the other ref attrs pull :email/author-address
-  ;; so scope-permits? needs no second query.  Superseded-by lives in
-  ;; :rel/*, not here.
+  ;; The state the line commands read and retract.  Superseded-by
+  ;; lives in :rel/*, not here.
   (-> proxy-state-attrs
       (into (vals address-attrs))
       (into [:report/close-reason
              :report/type
-             {:report/topic         [:db/id :email/author-address]}
-             :report/topic-value
-             {:report/deadline      [:db/id :email/author-address]}
-             :report/deadline-value
-             {:report/expiry        [:db/id :email/author-address]}
-             :report/expiry-value])))
+             :report/topic    :report/topic-value
+             :report/deadline :report/deadline-value
+             :report/expiry   :report/expiry-value])))
 
 (defn- set-ref-value-tx
   "Datoms to set the pose-email ref and the paired value in one shot.
@@ -640,33 +635,15 @@
              (map #(str "related-to:" %) related-to-set)
              (map #(str "not-related-to:" %) related-to-unset)))))
 
-(defn- setter-address
-  "Return the address credited as the setter of `attr` on `current`.
-  For proxy-capable state attrs, reads the `-address` cache (which
-  captures the designated setter in the `-by` case).  For all other
-  setter-tracked attrs, follows the email ref and reads the pose
-  email's :email/author-address."
-  [current attr]
-  (or (get current (address-attrs attr))
-      (:email/author-address (get current attr))))
-
 (defn- scope-permits?
-  "True when a command scope permits `from-addr` to act on `attr`:
-  :user = anyone, :maintainer = any maintainer,
-  :setter-or-maintainer = the address that set `attr` (compared
-  case-insensitively) or any maintainer.  `current-d` is a delay of
-  the report's current state, only forced in the setter branch.
-  Unknown scopes are rejected with a warning."
-  [scope attr from-addr is-maintainer? current-d]
+  "True when a command `scope` lets the sender act: :user = anyone,
+  :maintainer = maintainers only.  Unknown scopes are rejected with a
+  warning."
+  [scope is-maintainer?]
   (case scope
-    :user                 true
-    :setter-or-maintainer (or (boolean is-maintainer?)
-                              (when-let [setter (setter-address @current-d attr)]
-                                (and from-addr
-                                     (= (str/lower-case setter)
-                                        (str/lower-case from-addr)))))
-    :maintainer           (boolean is-maintainer?)
-    (do (log/warn "Unknown command scope on line:" scope)
+    :user       true
+    :maintainer (boolean is-maintainer?)
+    (do (log/warn "Unknown command scope:" scope)
         false)))
 
 (defn- describe-denied-line
@@ -692,14 +669,10 @@
 (defn partition-lines-by-scope
   "Pure decision behind `filter-permitted-lines`: split the `line-pred`
   subset of `lines` into {:allowed [...] :denied [...]} by whether the
-  effective scope permits `from-addr` to act (`current-d` as in
-  `scope-permits?` -- a realized snapshot makes this side-effect
-  free)."
-  [lines current-d from-addr is-maintainer? line-pred]
+  effective scope of each lets the sender act."
+  [lines is-maintainer? line-pred]
   (let [{allowed true denied false}
-        (group-by (fn [{:keys [scope attr]}]
-                    (boolean (scope-permits? scope attr from-addr
-                                             is-maintainer? current-d)))
+        (group-by #(scope-permits? (:scope %) is-maintainer?)
                   (filterv line-pred lines))]
     {:allowed (vec allowed) :denied (vec denied)}))
 
@@ -708,10 +681,9 @@
   `failure-ctx`, each denied line is recorded as an
   :insufficient-scope failure (audience :maintainers); the allowed
   lines are returned."
-  [lines current-d from-addr is-maintainer? line-pred failure-ctx]
+  [lines is-maintainer? line-pred failure-ctx]
   (let [{:keys [allowed denied]}
-        (partition-lines-by-scope lines current-d from-addr
-                                  is-maintainer? line-pred)]
+        (partition-lines-by-scope lines is-maintainer? line-pred)]
     (when failure-ctx
       (doseq [line denied]
         (record-failure! (assoc failure-ctx
@@ -819,44 +791,6 @@
              (:rel/active? (d/pull db [:rel/active?] e))))
          (rel/paired-relation-ids kind from-eid to-eid))))
 
-(defn- relation-setters-as-pull
-  "Build a partial pull map exposing relation setters under :setter-attr
-  so `scope-permits?` can resolve :setter-or-maintainer on relation
-  unset lines.  `rows` is a seq carrying :kind, :role and
-  :setter-attr.
-
-  Batches the per-row d/q calls into at most two queries (one per role)
-  to avoid N+1 lookups when several rows share a role."
-  [db report-eid rows]
-  (let [by-role      (group-by :role rows)
-        from-kinds   (some->> (get by-role :current-as-from) seq (map :kind) vec)
-        to-kinds     (some->> (get by-role :current-as-to) seq (map :kind) vec)
-        from-setters (when from-kinds
-                       (into {} (d/q '[:find ?kind ?setter
-                                       :in $ ?from [?kind ...]
-                                       :where
-                                       [?e :rel/from ?from]
-                                       [?e :rel/kind ?kind]
-                                       [?e :rel/active? true]
-                                       [?e :rel/setter ?setter]]
-                                     db report-eid from-kinds)))
-        to-setters   (when to-kinds
-                       (into {} (d/q '[:find ?kind ?setter
-                                       :in $ ?to [?kind ...]
-                                       :where
-                                       [?e :rel/to ?to]
-                                       [?e :rel/kind ?kind]
-                                       [?e :rel/active? true]
-                                       [?e :rel/setter ?setter]]
-                                     db report-eid to-kinds)))]
-    (into {}
-          (keep (fn [{:keys [kind role setter-attr]}]
-                  (when-let [s (case role
-                                 :current-as-from (get from-setters kind)
-                                 :current-as-to   (get to-setters kind))]
-                    [setter-attr {:email/author-address s}])))
-          rows)))
-
 ;; closure-relation-rows: row schema consumed by `apply-lines!`.
 ;;   :kind          relation kind to pose
 ;;   :role          :current-as-from = current report is being closed
@@ -869,11 +803,6 @@
 ;;   :mid-key       key in `resolved` holding the target message-id
 ;;   :unset-key     key in `resolved` holding the unset flag
 ;;   :unset-mid-key key in `resolved` holding the unset's message-id
-;;   :setter-attr   pull-map key surfacing the relation's :rel/setter
-;;                  for `scope-permits?`.  MUST be unique per row: a
-;;                  chained report (supersedes X AND superseded by Y)
-;;                  would otherwise get one setter overwritten by the
-;;                  other.  Internal to the pull map, not schema attrs.
 
 (def ^:private closure-relation-rows
   "Specs for command-driven closure relations (Superseded-by /
@@ -881,18 +810,15 @@
   [{:kind :supersedes :role :current-as-from
     :propagate :superseded :propagate-tgt true
     :syntax "Superseded-by"
-    :mid-key :superseded-by :unset-key :unsuperseded-by? :unset-mid-key :unsuperseded-by-mid
-    :setter-attr :rel/supersedes-from}
+    :mid-key :superseded-by :unset-key :unsuperseded-by? :unset-mid-key :unsuperseded-by-mid}
    {:kind :supersedes :role :current-as-to
     :propagate :superseded :propagate-tgt true
     :syntax "Supersedes"
-    :mid-key :supersedes :unset-key :unsupersedes? :unset-mid-key :unsupersedes-mid
-    :setter-attr :rel/supersedes-to}
+    :mid-key :supersedes :unset-key :unsupersedes? :unset-mid-key :unsupersedes-mid}
    {:kind :duplicates :role :current-as-from
     :propagate :canceled :propagate-tgt false
     :syntax "Duplicate-of"
-    :mid-key :duplicate-of :unset-key :unduplicate-of? :unset-mid-key :unduplicate-of-mid
-    :setter-attr :rel/duplicates-from}])
+    :mid-key :duplicate-of :unset-key :unduplicate-of? :unset-mid-key :unduplicate-of-mid}])
 
 (def ^:private closure-kinds
   "Relation kinds that drive a report closure.  Derived from
@@ -998,14 +924,6 @@
     (rel/retract-pair! conn closed-eid :related-to other-eid email-eid)
     (reopen-report! conn closed-eid)))
 
-(defn- line-state
-  "The report's current values for the line commands, relation setters
-  surfaced under their :setter-attr so the scope check on
-  :unsuperseded-by / :unsupersedes / :unduplicate-of works."
-  [db report-eid]
-  (merge (d/pull db line-pull-pattern report-eid)
-         (relation-setters-as-pull db report-eid closure-relation-rows)))
-
 (defn- propagate-closed-by!
   "Closing a patch via `Closed-by:` must propagate to the bugs/requests
   it resolves, exactly like the bareword `Closed.` path in
@@ -1045,12 +963,10 @@
   [{:keys [conn report-eid email-eid from-addr is-maintainer? failure-ctx source-cfg]}
    lines]
   (let [db         (d/db conn)
-        current-d  (delay (line-state db report-eid))
-        permitted  (filter-permitted-lines lines current-d from-addr
-                                           is-maintainer? (constantly true)
+        permitted  (filter-permitted-lines lines is-maintainer? (constantly true)
                                            failure-ctx)]
     (when (seq permitted)
-      (let [current     @current-d
+      (let [current     (d/pull db line-pull-pattern report-eid)
             resolved    (resolve-commands permitted)
             source-type (:report/type current)
             rows        (compute-closure-rows db report-eid source-type resolved)
@@ -1116,9 +1032,8 @@
   see `apply-commands!`, whose command context `ctx` is."
   [{:keys [conn report-eid email-eid from-addr is-maintainer? failure-ctx]} lines]
   (let [db          (d/db conn)
-        current-d   (delay (d/pull db close-state-pull-pattern report-eid))
         permitted   (filter-permitted-lines
-                     lines current-d from-addr is-maintainer?
+                     lines is-maintainer?
                      ;; On a closed report only reopening applies here;
                      ;; other :unset lines (Not urgent., ...) would be
                      ;; no-ops -- don't scope-check them into noisy
@@ -1133,7 +1048,7 @@
         unset-closed? (contains? (:unset resolved) :report/closed)]
     (apply-related-to! conn report-eid resolved email-eid from-addr failure-ctx)
     (when unset-closed?
-      (let [current @current-d
+      (let [current (d/pull db close-state-pull-pattern report-eid)
             attr-tx (reopen-tx report-eid current)]
         (when (seq attr-tx)
           (d/transact! conn attr-tx)
@@ -1149,20 +1064,6 @@
           (doseq [target targets]
             (rel/retract-pair! conn report-eid :related-to target email-eid)))
         (log/info (str "Commands: not closed (by " from-addr ")"))))))
-
-(defn- word-scope-permits?
-  "Scope check for bareword commands: :user = anyone, :maintainer =
-  maintainer only, :setter-or-maintainer = :user (the sender IS the
-  setter; the validator rejects it on barewords, so this branch only
-  covers unvalidated configs).  Unknown scopes are rejected with a
-  warning."
-  [scope is-maintainer?]
-  (case scope
-    :user                 true
-    :setter-or-maintainer true
-    :maintainer           (boolean is-maintainer?)
-    (do (log/warn "Unknown command scope on bareword:" scope)
-        false)))
 
 (defn- describe-denied-word
   "Short, human-readable form of a bareword refused by scope -- always
@@ -1184,7 +1085,7 @@
         (group-by (fn [[attr _]]
                     (let [cmd   (attr->word-cmd attr)
                           scope (or (:scope (get overrides (:id cmd))) (:scope cmd))]
-                      (word-scope-permits? scope is-maintainer?)))
+                      (scope-permits? scope is-maintainer?)))
                   (dissoc word-result :report/close-reason))
         allowed-map (into {} allowed)]
     {:allowed (when (seq allowed-map)
