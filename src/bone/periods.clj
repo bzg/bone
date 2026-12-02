@@ -46,12 +46,9 @@
           periods)))
 
 (defn source-cfg-at-date
-  "Effective source-cfg at `date`: source-level + period overrides.
-  Mails dated outside any declared period (in a gap, or past the
-  last period's :end) fall back to the source-level config without
-  any period override -- an expired period must not bleed past its
-  :to.  Without :periods, source-periods produces a single all-time
-  period covering every date."
+  "Effective source-cfg at `date`: the source-level config overridden
+  by the period containing `date`, if any (none: the source-level
+  config as is)."
   [source ^java.util.Date date]
   (let [active (period-at-date (source-periods source) date)]
     (cond-> source

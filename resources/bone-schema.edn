@@ -1,13 +1,11 @@
-;; bone-schema.edn -- Shared schema for bone-digest and bone-export.
-;;
-;; This file is the union of the email schema (from bone-ingest) and the
-;; report/roles schema (from bone-digest).  Both bb scripts read it so
-;; they can open the Datalevin DB with the full schema.
+;; bone-schema.edn -- Datalevin schema, read through
+;; bone.common/bone-schema by the JVM daemon (writer) and the bb
+;; scripts (readers).
 
-{;; --- Email (defined by bone-ingest) ---
+{;; --- Emails ---
  ;; Mailseq id (IMAP UID per folder, Maildir filename per folder).
  ;; Not unique, not even per source: UIDs repeat across folders and
- ;; after a UIDVALIDITY reset.  Store-time dedup is by Message-ID
+ ;; after a UIDVALIDITY reset.  Store-time dedup is by Message-Id
  ;; only; the id serves the Maildir catch-up diff.
  :email/id                    {:db/valueType :db.type/string}
  :email/source                {:db/valueType :db.type/string}
@@ -21,11 +19,9 @@
  :email/subject               {:db/valueType :db.type/string}
  :email/from-name             {:db/valueType :db.type/string}
  :email/from-address          {:db/valueType :db.type/string}
- ;; Effective author, resolved at source-classification time.
- ;; Equals from-address in the common case; falls back to the first
- ;; reply-to address when the From header is rewritten to the list
- ;; (Mailman/DMARC munging style).  All downstream code (participants,
- ;; commands, roles, reports, exports) reads author-address.
+ ;; Effective author (bone.common/resolve-author, at store time):
+ ;; From, or the first Reply-To when the list munged From
+ ;; (Mailman/DMARC).  Everything downstream reads author-*, not from-*.
  :email/author-name           {:db/valueType :db.type/string}
  ;; Not indexed: stored verbatim, so value lookups must be
  ;; case-insensitive (bone.digest/open-patch-eids-by-sender compares
@@ -42,40 +38,37 @@
  :attachment/size             {:db/valueType :db.type/long}
  :attachment/data             {:db/valueType :db.type/string}
  :email/in-reply-to           {:db/valueType :db.type/string}
+ ;; Raw References header, multiple values joined by a space.
  :email/references            {:db/valueType :db.type/string}
  ;; Mid-hashes of References + In-Reply-To, one entry per ancestor;
  ;; used by the pending-thread retry.  Ordered raw ancestors are
  ;; recomputed from the headers (digest/ancestor-mids).
  :email/ancestor-mid-hashes   {:db/valueType   :db.type/string
                                :db/cardinality :db.cardinality/many}
- ;; Set when an email is ingested while its In-Reply-To target is
- ;; absent from the DB.  Phase 3/4 of process-email! is skipped on
- ;; pending emails; they are retried when a related email arrives or
- ;; when a TTL job forces the threading.
+ ;; Set by the digest when no ancestor (References + In-Reply-To) is
+ ;; digested yet: threading and commands are deferred until an
+ ;; ancestor arrives or the TTL flush forces them
+ ;; (bone.digest/process-email!).
  :email/pending-thread?       {:db/valueType :db.type/boolean}
  :email/headers-edn           {:db/valueType :db.type/string}
  :email/ingested-at           {:db/valueType :db.type/instant}
  :email/digested-at           {:db/valueType :db.type/instant}
+ ;; --- Watermarks (one entity per mailbox, bone.ingest) ---
  :watermark/id                {:db/valueType :db.type/string
                                :db/unique    :db.unique/identity}
  :watermark/imap-uid          {:db/valueType :db.type/long}
- ;; UIDVALIDITY (RFC 3501) captured when the UID watermark was last
- ;; advanced. If the server's current UIDVALIDITY no longer matches,
- ;; the stored UID is meaningless (mailbox recreation, server migration)
- ;; and the watermark is reset to 0 to trigger a full first-run re-fetch.
- ;; IMAP-only -- Maildir relies on :watermark/seen-ids instead.
+ ;; UIDVALIDITY (RFC 3501) the UID watermark belongs to.  On mismatch
+ ;; at connect the watermark is reset to 0, which triggers a first-run
+ ;; fetch (bone.ingest/sync-uid-validity!).  IMAP only: Maildir relies
+ ;; on :watermark/seen-ids.
  :watermark/imap-uid-validity {:db/valueType :db.type/long}
  :watermark/seen-ids          {:db/valueType   :db.type/string
                                :db/cardinality :db.cardinality/many}
+ ;; True once the Maildir first run has recorded its baseline.
  :watermark/maildir-init      {:db/valueType :db.type/boolean}
 
- ;; --- Reports (defined by bone-digest) ---
+ ;; --- Reports ---
  ;;
- ;; Every "state" attribute is a ref to the email that posed it.
- ;; The setter's address is available either via the ref (follow it
- ;; to :email/author-address) or, for proxy-capable state attrs, via
- ;; the cached `-address` attr below -- which may diverge from the
- ;; email's author-address when a maintainer uses the `-by` form.
  ;; Indexed: every "open reports of type X" query (auto-supersede,
  ;; series, release :change closing, ...) filters by exact value.
  :report/type                  {:db/valueType :db.type/keyword
@@ -88,33 +81,34 @@
                                 :db/unique    :db.unique/identity}
  :report/version               {:db/valueType :db.type/string}
  :report/patch-seq             {:db/valueType :db.type/string}
+ ;; What made it a patch: :subject and/or :attachment (bone.detect).
  :report/patch-source          {:db/valueType   :db.type/keyword
                                 :db/cardinality :db.cardinality/many}
+ ;; Emails (not reports) threaded under the report's root email.
  :report/descendants           {:db/valueType   :db.type/ref
                                 :db/cardinality :db.cardinality/many}
- ;; State attributes -- ref to the email that posed the state.
- ;; Paired with `-address` for the proxy-capable ones (see below).
+ ;; State attributes: each is a ref to the email that posed the state.
+ ;; The person credited is that email's :email/author-address or, for
+ ;; the states with a `-by` command form, the `-address` attr below,
+ ;; which differs when the command credits someone else.
  :report/acked                 {:db/valueType :db.type/ref}
  :report/owned                 {:db/valueType :db.type/ref}
  :report/closed                {:db/valueType :db.type/ref}
  :report/urgent                {:db/valueType :db.type/ref}
  :report/important             {:db/valueType :db.type/ref}
- ;; Address of the person designated by the command (same as email's author-address
- ;; for direct triggers, may differ for -by directives).
- ;; Present only for state attrs that support the `-by` proxy form.
+ ;; Address of the person the command credits (see above).
  :report/acked-address         {:db/valueType :db.type/string}
  :report/owned-address         {:db/valueType :db.type/string}
  :report/closed-address        {:db/valueType :db.type/string}
  :report/urgent-address        {:db/valueType :db.type/string}
  :report/important-address     {:db/valueType :db.type/string}
- ;; Why the report was closed: :resolved, :cancelled, :expired, or :superseded
+ ;; Why the report was closed: :resolved, :canceled, :expired or
+ ;; :superseded.
  :report/close-reason          {:db/valueType :db.type/keyword}
  ;; Topic, deadline, expiry: the ref points to the email that posed
  ;; the value.  The actual business value lives in the paired `-value`
  ;; scalar attr.  These commands have no proxy form, so there is no
  ;; `-address` attr.
- ;; (Superseded-by has moved to the qualified-relations layer below;
- ;; see :rel/* attributes.)
  :report/topic                 {:db/valueType :db.type/ref}
  :report/topic-value           {:db/valueType :db.type/string}
  :report/deadline              {:db/valueType :db.type/ref}
@@ -135,38 +129,46 @@
  ;; --- Global metadata ---
  :meta/ident         {:db/valueType :db.type/string
                       :db/unique    :db.unique/identity}
- ;; Stamped once per digested email and per expiry pass: bb export
- ;; skips its run when it is not newer than the previous export.
+ ;; See bone.tracking/mark-modified!.
  :meta/last-modified {:db/valueType :db.type/instant}
- ;; When this database was first opened.  bb notify mails no command
- ;; failure whose email predates it: a --fresh replay stays silent.
+ ;; See bone.tracking/ensure-created-at!.
  :meta/created-at    {:db/valueType :db.type/instant}
 
  ;; --- Votes (one entity per voter per report) ---
+ ;; "report-mid-hash:voter-addr"
  :vote/key    {:db/valueType :db.type/string
-               :db/unique    :db.unique/identity}  ;; "report-mid-hash:voter-addr"
+               :db/unique    :db.unique/identity}
  :vote/report {:db/valueType :db.type/ref}
  :vote/email  {:db/valueType :db.type/ref}
- :vote/value  {:db/valueType :db.type/keyword}     ;; :up :down :null
+ ;; :up, :down or :null
+ :vote/value  {:db/valueType :db.type/keyword}
  :vote/voter  {:db/valueType :db.type/string}
 
  ;; --- Command failures (one entity per refused command) ---
- ;; Derived from the mail like votes and relations: rebuilt by a --fresh
- ;; replay, idempotent on a re-digest through :failure/key.  Enumerate
- ;; them on :failure/recorded-at, never by a d/q on the unique key.
+ ;; Derived from the emails like votes and relations: rebuilt by a
+ ;; --fresh replay, idempotent on a re-digest through :failure/key.
+ ;; Enumerate them on :failure/recorded-at, never by a d/q on the
+ ;; unique key.
+ ;; sha256 of source|from|email|reason|command
  :failure/key         {:db/valueType :db.type/string
-                       :db/unique    :db.unique/identity}  ;; sha256 of source|from|email|reason|command
+                       :db/unique    :db.unique/identity}
  :failure/source      {:db/valueType :db.type/string}
- :failure/from        {:db/valueType :db.type/string}     ;; lower-cased sender
- :failure/date        {:db/valueType :db.type/instant}    ;; the email's Date:
+ ;; Lower-cased sender.
+ :failure/from        {:db/valueType :db.type/string}
+ ;; The email's Date: header.
+ :failure/date        {:db/valueType :db.type/instant}
  ;; Wall-clock time of the digest: bb notify watermarks on this, not on
  ;; :failure/date -- a delayed or pending email must still be notified.
  :failure/recorded-at {:db/valueType :db.type/instant}
- :failure/reason      {:db/valueType :db.type/keyword}    ;; labels in bone.export/reason-labels
+ ;; Labels in bone.export/reason-labels.
+ :failure/reason      {:db/valueType :db.type/keyword}
  :failure/command     {:db/valueType :db.type/string}
- :failure/audience    {:db/valueType :db.type/keyword}    ;; :author or :maintainers
- :failure/report      {:db/valueType :db.type/ref}        ;; the targeted report, when it exists
+ ;; :author or :maintainers
+ :failure/audience    {:db/valueType :db.type/keyword}
+ ;; The targeted report, when it exists.
+ :failure/report      {:db/valueType :db.type/ref}
 
+ ;; --- Reports: series membership and patch contents ---
  :report/series  {:db/valueType :db.type/ref}
  :report/patches {:db/valueType   :db.type/ref
                   :db/cardinality :db.cardinality/many
@@ -187,21 +189,20 @@
                     :db/unique    :db.unique/identity}
  :rel/from         {:db/valueType :db.type/ref}
  :rel/to           {:db/valueType :db.type/ref}
- ;; Indexed: :rel is the highest-cardinality entity, and nearly every
- ;; bone.relations query filters by a bound :rel/kind.  (Not :rel/active?:
- ;; a boolean is barely more selective than a scan -- :rel/kind carries
- ;; the selectivity, :rel/active? is a cheap post-filter.)
+ ;; Indexed: nearly every bone.relations query binds :rel/kind.
  :rel/kind         {:db/valueType :db.type/keyword
                     :db/index     true}
  :rel/setter       {:db/valueType :db.type/string}
  :rel/email        {:db/valueType :db.type/ref}
  :rel/posed-at     {:db/valueType :db.type/instant}
+ ;; Target Message-Id given in the command (closure relations only).
  :rel/value        {:db/valueType :db.type/string}
  :rel/active?      {:db/valueType :db.type/boolean}
  :rel/retracted-by {:db/valueType :db.type/ref}
 
  ;; --- Patch content entities ---
  :patch/filename {:db/valueType :db.type/string}
+ ;; :inline or :attachment
  :patch/source   {:db/valueType :db.type/keyword}
  :patch/text     {:db/valueType :db.type/string}
  :patch/author   {:db/valueType :db.type/string}
@@ -211,8 +212,8 @@
  ;; --- Patch series ---
  :series/id           {:db/valueType :db.type/string
                        :db/unique    :db.unique/identity}
- ;; Two independent AVET indexes (not a composite): every series
- ;; lookup binds both values, either index narrows the scan.
+ ;; Two independent AVET indexes (not a composite): the topic/sender
+ ;; lookups bind both values, either index narrows the scan.
  :series/topic        {:db/valueType :db.type/string
                        :db/index     true}
  :series/sender       {:db/valueType :db.type/string
@@ -221,11 +222,13 @@
  :series/cover-letter {:db/valueType :db.type/ref}
  :series/patches      {:db/valueType   :db.type/ref
                        :db/cardinality :db.cardinality/many}
+ ;; Ref to the email that closed the series.
  :series/closed       {:db/valueType :db.type/ref}
 
  ;; --- Participants (anyone who creates a report or applies a command) ---
+ ;; "<source-slug>:<lower-cased address>"
  :participant/key               {:db/valueType :db.type/string
-                                 :db/unique    :db.unique/identity}  ;; "source:email"
+                                 :db/unique    :db.unique/identity}
  :participant/source            {:db/valueType :db.type/string}
  :participant/email             {:db/valueType :db.type/string}
  :participant/name              {:db/valueType :db.type/string}

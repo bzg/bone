@@ -18,6 +18,11 @@
 ;;   bb notify           -- send notifications
 ;;   bb notify --dry-run -- show what would be sent without sending
 ;;   bb notify --debug   -- verbose diagnostics
+;;
+;; Environment:
+;;   BONE_CONFIG -- config file (default: ./config.edn)
+;;   BONE_DB     -- db path when the config has no :db {:path ...}
+;;                  (default: ./data/bone-db)
 
 (ns bone-notify
   (:require [babashka.pods :as pods]
@@ -40,11 +45,12 @@
 ;; Per-(subscriber, source) failures-shown tracking: timestamp of the
 ;; last successful notification, so failures are not re-sent on every
 ;; run.  Operational state, not configuration.
+;; ---------------------------------------------------------------------------
 
 (def ^:private last-failures-file "data/.last-notify-failures.edn")
 
 (defn- load-last-failures-shown
-  "Read {key -> epoch-millis} from the state file, or {}.  A corrupt
+  "Read {key => epoch-millis} from the state file, or {}.  A corrupt
   file would re-spam every subscriber with old failures, so log at warn
   before returning the empty default."
   []
@@ -86,10 +92,10 @@
            :meta/created-at))
 
 (defn- load-failures
-  "The command failures whose email postdates the database.  Those
-  from before are history -- mailed by the previous incarnation, or
-  nobody's business -- so a --fresh replay mails nothing.  Enumerated
-  on :failure/recorded-at, never by a d/q on the unique key."
+  "The command failures whose email postdates the database
+  (:meta/created-at).  Older ones are skipped, so re-ingesting after
+  --fresh notifies nothing.  Enumerated on :failure/recorded-at, never
+  by a d/q on the unique :failure/key (see resources/bone-schema.edn)."
   [db]
   (let [^java.util.Date born (db-created-at db)]
     (->> (d/q (list :find (list 'pull '?f failure-pull)
@@ -229,7 +235,7 @@
   (let [present (filter some? sections)]
     (when (seq present)
       (str (str/join "\n" present)
-           "\n-- \nSent by BONE -- reply to change your subscription"))))
+           "\n-- \nSent by BONE -- contact the operator to change your subscription"))))
 
 (defn build-email-body
   "Build the notification email body for one (email, subscription) pair.

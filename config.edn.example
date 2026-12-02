@@ -7,20 +7,20 @@
 
 { ;; ---- Connection --------------------------------------------------------
 
- ;; Mail sources -- vector of mailboxes.  Each entry needs a unique
+ ;; Mailboxes -- where the mail comes from.  Each entry needs a unique
  ;; :name (used to key the per-mailbox watermark and prefix logs) and
  ;; a :type of :imap or :maildir.  IMAP and Maildir entries may be
  ;; mixed freely.  :folder defaults to "INBOX"; set :folder "" if a
  ;; Maildir's :path already holds cur/new/tmp.
- ;; The :password value above is shown inline for clarity, but you can
- ;; keep credentials out of config.edn (which is often world-readable
- ;; or backed up unencrypted) by using either:
+ ;;
+ ;; The :password below is inline for clarity.  To keep credentials
+ ;; out of config.edn, use one of:
  ;;
  ;;   :password-file "/etc/bone/imap.pwd"   ; trimmed contents at startup
  ;;   :password #bone/env "BONE_IMAP_PWD"   ; resolved from the env at startup
  ;;
- ;; Both raise a clear error at startup if the file/var is missing,
- ;; rather than silently using nil.  Mutually exclusive with :password.
+ ;; BONE fails at startup if the file or variable is missing.
+ ;; :password-file and :password exclude each other.
  ;;
  ;; For IMAP servers authenticating via OAuth2 (XOAUTH2), set
  ;; :oauth2-token instead of :password (one of the two is required):
@@ -46,7 +46,7 @@
              ;;           :max-size 524288}}
              ]
 
- ;; :db is optional.  Omitted → {:path "data/bone-db"}.  Override to
+ ;; :db is optional.  Omitted => {:path "data/bone-db"}.  Override to
  ;; place the Datalevin directory outside the source tree, e.g.:
  ;; :db {:path "/var/lib/bone/db"}
 
@@ -60,7 +60,7 @@
             :list-archive          "https://list.example.org"
             ;; Link from an exported report to its archived email where
             ;; %s is replaced by the Message-Id (without angle brackets):
-            :archive-format-string "https://list.example.org/%s"
+            :archive-format-string "https://list.example.org/%s/"
             ;;
             ;; Project links surfaced on the exported pages (all
             ;; optional): :website links the source name in the page
@@ -109,7 +109,7 @@
 
  ;; ---- Ingestion -----------------------------------------------------------
 
- ;; :ingest is optional.  Omitted → {:fetch {:limit 50}}.
+ ;; :ingest is optional.  Omitted => {:fetch {:limit 50}}.
  ;;
  ;; :fetch -- first-run fetch window.  Exactly one of three map shapes
  ;; (strict: no key mixing, empty map rejected):
@@ -122,8 +122,10 @@
  ;;                                     (at least one must be present)
  ;;
  ;; CLI: --fetch 50 | --fetch 30d | --fetch 2020-01-01 (the scalar form
- ;; is lifted to {:limit …}, {:since …}, or {:start …} respectively).
- ;; :max-size / :max-attachment-size -- byte limits (optional).
+ ;; is lifted to {:limit ...}, {:since ...} or {:start ...} respectively).
+ ;; :max-size -- skip emails above this size in bytes (optional).
+ ;; :max-attachment-size -- store no attachment text above this size
+ ;; in characters (default 1048576).
  ;;
  ;; :ingest {:fetch {:limit 50}
  ;;          :max-size 1048576
@@ -131,7 +133,7 @@
 
  ;; ---- Customization -------------------------------------------------------
 
- ;; Global labels (optional) -- subject tag overrides per report type.
+ ;; Global labels (optional) -- subject label overrides per report type.
  ;; Per-source overrides global. An override replaces the default list
  ;; for that type entirely (not merged); start from the defaults below.
  ;;
@@ -146,7 +148,8 @@
  ;; overrides global. Each entry is a map with any of :words, :scope,
  ;; :report-types. A :words override REPLACES the default list for
  ;; that command (not merged word-by-word); start from the defaults
- ;; below.
+ ;; below.  :scope is :user (anyone, the default) or :maintainer; the
+ ;; manual lists the command IDs.
  ;;
  ;; :commands {:acked     {:words ["Acked" "Confirmed" "Approved"]}
  ;;            :owned     {:words ["Owned"]}
@@ -155,12 +158,9 @@
  ;;            :urgent    {:words ["Urgent"]}
  ;;            :important {:words ["Important"]}}
  ;;
- ;; To replay an archive under a different vocabulary (e.g. accept "Done"
- ;; for 2020 → today), declare multiple :periods entries on the source
- ;; (see below) -- each period carries its own :commands override.
-
- ;; :scope -- :user (anyone, the default) or :maintainer (see the
- ;; manual for the full list of command IDs).
+ ;; To replay an archive whose vocabulary changed over time, declare
+ ;; :periods on the source (see above): each period carries its own
+ ;; :commands override.
 
  ;; Restrict detected and exported report types.
  ;; Default: all types. Per-source overrides global.
@@ -177,8 +177,8 @@
  ;; Per-source overrides global. Each rule:
  ;;   :inactive-after -- duration, ISO date, or :deadline  [required]
  ;;   :max-status     -- 0=none, 1=acked, 2=owned, 3=acked+owned [optional]
- ;;   :max-priority   -- 0..3 (urgent+important)           [optional]
- ;; Conjunctive. The "Expiry: <date-or-duration>" directive overrides
+ ;;   :max-priority   -- 0-3 (urgent+important)            [optional]
+ ;; Conjunctive. The "Expiry: <date-or-duration>" command overrides
  ;; these rules per report.
  ;;
  ;; :expiry {:announcement {:inactive-after "30d"}
@@ -187,34 +187,27 @@
  ;;          :bug          {:inactive-after "1000d" :max-status 0 :max-priority 0}
  ;;          :request      {:inactive-after "1000d" :max-status 0}}
 
- ;; Awaiting-reply delay (optional) -- ⌚ flag when last email is from a
- ;; maintainer and no reply within this duration. Default: "14d".
+ ;; Awaiting-reply delay (optional) -- flag a report whose last email
+ ;; is from a maintainer, unanswered for this duration. Default: "14d".
  ;; Global or per-source (per-source wins).
  ;; :awaiting-delay "14d"
 
  ;; Command syntax mode -- :loose (default) or :strict.
- ;;   :loose -- every Bone instruction can be written with or without
- ;;            a "!" prefix. Useful on mailing lists where Bone
- ;;            directives mingle with prose.
- ;;   :strict -- every Bone instruction MUST start with "!".
- ;;            Eliminates false positives on common English words.
- ;;            Applies uniformly to triggers (!Closed., !Urgent.),
- ;;            negatives (!Not acked), -by directives (!Acked-by:
- ;;            x@y.com), date/topic directives (!Deadline: 2026-06-01,
- ;;            !Topics: event) and relations (!Superseded-by: <mid>).
-
- ;; Global or per-source (per-source wins).
+ ;;   :loose  -- every command can be written with or without a "!"
+ ;;             prefix.
+ ;;   :strict -- every command MUST start with "!" (!Closed., !Not
+ ;;             acked, !Acked-by: x@y.com, !Deadline: 2026-06-01,
+ ;;             !Superseded-by: <mid>), which avoids false positives
+ ;;             on common English words.  Votes never take the prefix.
+ ;; Global or per-source (per-source wins); each :periods entry can
+ ;; override it.
  ;; :command-syntax :strict
- ;;
- ;; To replay an archive where the convention changed over time (e.g.
- ;; a list that tightened from :loose to :strict), declare :periods on
- ;; the source -- each period can override :command-syntax.
 
- ;; ---- Patches as triggers (per-source, default true) ---------------------
- ;;
- ;; A patch in reply to a bug/request auto-Acks/auto-Owns the parent and
- ;; propagates :resolved closure. Set false to opt out (the :resolves
- ;; cross-link is still recorded). Overridable per :periods entry.
+ ;; Patches as triggers (default true) -- a patch in reply to a
+ ;; bug/request credits its author Acked and Owned on the parent and
+ ;; propagates a :resolved closure to it. Set false to opt out (the
+ ;; :resolves cross-link is still recorded). Global or per-source
+ ;; (per-source wins); each :periods entry can override it.
  ;; :patch-triggers? false
 
  ;; ---- Exports -------------------------------------------------------------
@@ -223,24 +216,14 @@
  ;; Default: ["json" "org" "rss"]. Per-source overrides global.
  ;; :export-formats ["json" "org" "rss"]
 
- ;; The following are CLI-only (bb export):
- ;;   --html-page-size 100      HTML pagination (0/absent = off)
- ;;   --html-columns "type,subject,date"
- ;;                             HTML table columns to show, in canonical
- ;;                             order (default: all). Known columns: type,
- ;;                             priority, due, flags, subject, author,
- ;;                             owner, date, replies.
- ;;   --html-columns-sort date  default HTML sort column (default: date)
- ;;   --closed-retention 1y     drop reports closed before the cutoff
- ;;                             (accepts duration or ISO date)
- ;;   --topics-filter "a,b"     restrict export to matching topics
- ;;                             (comma-separated, case-insensitive)
+ ;; Pagination, columns, retention and topic filters of the export are
+ ;; `bb export` flags, not config keys: see the manual's CLI reference.
 
  ;; Theme for HTML pages (optional). Resolution order:
- ;;   https://...  → external <link>
- ;;   file:///...   → inline <style> from local file
- ;;   path.css     → inline <style> (relative/absolute path)
- ;;   bare name    → pico-themes CDN. "none" disables theming.
+ ;;   https://...  => external <link>
+ ;;   file:///...  => inline <style> from local file
+ ;;   path.css     => inline <style> (relative/absolute path)
+ ;;   bare name    => pico-themes CDN. "none" disables theming.
  ;; CLI: bb export --html-theme org
  ;; :theme "org"
 
@@ -259,15 +242,14 @@
  ;;                        :from     "bone@example.com"
  ;;                        :reply-to "maintainers@example.com"}
  ;;                 ;; Optional -- copy this address (or vector of
- ;;                 ;; addresses) on every notification (subscriber
- ;;                 ;; digest and direct-to-author failure mail).
+ ;;                 ;; addresses) on every digest.
  ;;                 :admin-bcc "ops@example.com"
  ;;                 ;; Who receives the digests sent by `bb notify`:
  ;;                 ;; a map of subscriber email => vector of
  ;;                 ;; subscriptions, one per watched source.  Each
  ;;                 ;; subscription map:
  ;;                 ;;   :source        source :name to watch  [required]
- ;;                 ;;   :min-priority  0..3 -- only filters the "unacked
+ ;;                 ;;   :min-priority  0-3 -- only filters the "unacked
  ;;                 ;;                  & unowned" section (default 1)
  ;;                 ;;   :subject-match case-insensitive substring on the
  ;;                 ;;                  report subject      [optional]
@@ -283,7 +265,7 @@
 
  ;; ---- Logging -------------------------------------------------------------
 
- ;; :logging is optional.  Omitted → stderr only, level :info.
+ ;; :logging is optional.  Omitted => stderr only, level :info.
  ;; :logging {:file     "logs/bone.log"    ;; optional
  ;;           :level    :warn              ;; :debug :info :warn :error
  ;;           :max-size "10MB"             ;; rotate threshold (default 10MB)

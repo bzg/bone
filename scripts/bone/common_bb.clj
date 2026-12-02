@@ -5,7 +5,7 @@
 (ns bone.common-bb
   "Babashka-only extensions to `bone.common`: Datalevin pod bindings
   and DB queries that run via the pod.  Scripts require this ns
-  alongside `bone.common`; there is no more `load-file` dance."
+  alongside `bone.common`."
   (:require [bone.common :as common]
             [bone.export :as export]
             [clojure.edn :as edn]

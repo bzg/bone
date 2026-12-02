@@ -1,4 +1,4 @@
-#+title: BONE --- Backlog Of Notable Emails
+#+title: BONE - Backlog Of Notable Emails
 
 : 8==8      <= A bone.
 
@@ -9,7 +9,7 @@ BONE is an email-driven report tracker -- see the [[docs/bone-manual.org#princip
 
 BONE monitors IMAP mailboxes and Maildirs, classifies incoming emails
 into sources by header matching, detects report types from subject
-tags, and applies commands from email bodies.
+labels, and applies commands from email bodies.
 
 BONE reports can be read with other tools:
 
@@ -55,9 +55,6 @@ bb export --force           # export even if nothing changed
 # 4. Send notification emails
 bb notify --dry-run         # preview without sending
 bb notify
-
-# 5. Run tests
-clj -M:test
 #+end_src
 
 * Configuration
@@ -83,11 +80,8 @@ You can also [[mailto:bzg@bzg.fr][send me an email]] and support my work on [[ht
 
 * Intentional Versioning
 
-This project uses [[https://intver.org][Intentional Versioning]].  The three audiences:
-
-- =Users= : end-users and sysadmins who operate BONE instances
-- =Integrators= : consumers of the exported JSON/RSS/Org formats
-- =Maintainers= : maintainers of the codebase
+This project uses [[https://intver.org][Intentional Versioning]]; [[CONTRIBUTING.md][CONTRIBUTING.md]] lists its
+three audiences.
 
 * Support the Clojure(script) ecosystem
 
@@ -96,7 +90,7 @@ donating to [[https://clojuriststogether.org][clojuriststogether.org]].
 
 * License
 
-Copyright © 2026 Bastien Guerry
+Copyright (c) 2026 Bastien Guerry
 
 The Clojure code is distributed under the Eclipse Public License
 2.0 and the JavaScript code under the Mozilla Public License 2.0.

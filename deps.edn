@@ -17,7 +17,6 @@
                "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"
                "--enable-native-access=ALL-UNNAMED"]}
 
-  ;; Tests
   :test
   {:extra-paths ["test"]
    :extra-deps  {io.github.cognitect-labs/test-runner {:git/tag "v0.5.1"
@@ -28,7 +27,6 @@
                  "--add-opens=java.base/sun.nio.ch=ALL-UNNAMED"
                  "--enable-native-access=ALL-UNNAMED"]}
 
-  ;; Build uberjar
   :uberdeps
   {:extra-deps    {uberdeps/uberdeps {:mvn/version "1.4.0"}}
    :replace-paths []

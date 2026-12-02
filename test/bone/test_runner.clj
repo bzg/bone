@@ -1,7 +1,9 @@
 (ns bone.test-runner
   "Wrapper around cognitect test-runner that calls System/exit after tests.
   This ensures the JVM terminates even when libraries (e.g. Datalevin)
-  leave non-daemon threads running.  Used via `clj -X:test`."
+  leave non-daemon threads running.  Used via `clj -X:test`; the
+  documented `clj -M:test` runs cognitect.test-runner directly,
+  without this wrapper."
   (:refer-clojure :exclude [test])
   (:require [cognitect.test-runner.api :as api]))
 

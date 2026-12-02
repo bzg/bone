@@ -6,7 +6,7 @@
   "Qualified relations between reports.  Pure helpers first (IDs,
   validation, tx-builders), then IO helpers that pose/retract.
   Asymmetric kinds (:resolves, :supersedes, :duplicates) store two
-  datoms (one per direction); :related-to stores one canonicalized
+  entities (one per direction); :related-to stores one canonicalized
   by ascending eid order.  See bone-schema.edn for the :rel/* attrs."
   (:require [clojure.string :as str]
             [datalevin.core :as d]
@@ -21,7 +21,7 @@
     :related-to})
 
 (def asymmetric-kinds
-  "Kinds stored as two datoms; they also require both ends to be
+  "Kinds stored as two entities; they also require both ends to be
   actionable (:bug, :patch, :request)."
   #{:resolves :resolved-by
     :supersedes :superseded-by
@@ -57,7 +57,7 @@
     [from-eid to-eid]))
 
 (defn- valid-resolves-pair?
-  "True iff source/target form a legal :resolves pose (patch resolves
+  "True when source/target form a legal :resolves pose (patch resolves
   bug or request).  :resolved-by is checked by inverting the pair."
   [source-type target-type]
   (and (= source-type :patch)
@@ -81,7 +81,7 @@
           true))))
 
 (defn pose-tx
-  "Datoms to pose a relation: 2 entity maps for asymmetric kinds, 1
+  "Tx-data to pose a relation: 2 entity maps for asymmetric kinds, 1
   for symmetric.  Caller must have validated via `valid-pose?`; go
   through `pose-if-absent!` for idempotence and reactivation.
   `value` is optional."
@@ -103,7 +103,7 @@
        (mk-rel to-eid from-eid (inverse-kinds kind))])))
 
 (defn retract-tx
-  "Datoms to mark a relation retracted (active? false + audit ref)."
+  "Tx-data to mark a relation retracted (active? false + audit ref)."
   [rel-eid retracted-by-email-eid]
   [{:db/id            rel-eid
     :rel/active?      false
@@ -124,7 +124,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- reactivate-tx
-  "Datoms to reactivate a retracted relation under a new pose: the
+  "Tx-data to reactivate a retracted relation under a new pose: the
   re-poser becomes the setter, the retraction audit is cleared."
   [{eid :db/id retracted-by :rel/retracted-by} {:keys [setter email-eid posed-at value]}]
   (cond-> [(cond-> {:db/id eid :rel/active? true}
@@ -196,7 +196,7 @@
 (defn active-inverse-relation
   "Eid of an active relation of `kind` posed in the reverse direction
   (:rel/from = to-eid, :rel/to = from-eid), or nil.  Used to enforce
-  last-write-wins on conflicting closure-relation directives."
+  last-write-wins on conflicting closure-relation commands."
   [db from-eid to-eid kind]
   (d/q '[:find ?e .
          :in $ ?new-from ?new-to ?kind
@@ -231,7 +231,6 @@
                             [?e :rel/kind ?inv-kind]
                             [?e :rel/active? true]]
                           db from-eid (inverse-kinds kind))]
-        ;; Direct datoms, then their inverse-direction siblings.
         (d/transact! conn (into [] (mapcat #(retract-tx % retracted-by-email-eid))
                                 (concat eids inv-eids)))
         (count eids)))))
@@ -241,9 +240,9 @@
 ;; ---------------------------------------------------------------------------
 
 (defn earned-by?
-  "True iff `bug-eid`.`attr` was set by `patch-eid`'s own email: the
+  "True when `bug-eid`.`attr` was set by `patch-eid`'s own email: the
   implicit credit of a \"[PATCH]\" reply resolving the bug, or a word
-  written in that same mail.  A credit set from any other email -- a
+  written in that same email.  A credit set from any other email -- a
   discussion reply, another patch -- is not this patch's to move.
   `attr` is :report/acked or :report/owned."
   [db bug-eid patch-eid attr]
@@ -383,7 +382,7 @@
                              :posed-at succ-date}))))
 
 (defn closure-propagates?
-  "Pure.  Whether a patch closed for `close-reason` on a source
+  "Pure: whether a patch closed for `close-reason` on a source
   configured by `source-cfg` propagates to the reports it resolves,
   by `registry/patch-closure-effects`: :resolved needs
   :patch-triggers?, the other listed reasons always do, an unlisted

@@ -19,9 +19,8 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- get-report
-  "Pull a report by message-id, including the qualified-relation reverse refs.
-  After the qualified-links refactor: :report/superseded-by(-target) and
-  :report/related are gone -- see :rel/_from / :rel/_to instead."
+  "Pull a report by message-id, with its relations in both directions
+  (:rel/_from, :rel/_to)."
   [db message-id]
   (when-let [eid (lookup/report-eid db message-id)]
     (d/pull db
@@ -51,8 +50,6 @@
                             :email/headers-edn]}]
           eid)))
 
-;; --- Test helpers to aggregate :rel/* facts for assertion convenience ---
-
 (defn- active-out-rels
   "All active outgoing relations of `kind` from `report-pull`."
   [report-pull kind]
@@ -61,10 +58,8 @@
        (filter #(= kind (:rel/kind %)))))
 
 (defn- all-related
-  "Aggregate-related accessor: collects every report linked via
-  :related-to (canonical may live on either side), :resolves/:resolved-by,
-  or :supersedes/:superseded-by -- mirrors what a bidirectional
-  :report/related ref would surface."
+  "Every report linked to `report-pull` by an active relation, in
+  either direction."
   [report-pull]
   (let [outs (->> (:rel/_from report-pull)
                   (filter :rel/active?)
@@ -137,7 +132,7 @@
                :patch-triggers? false}])
 
 ;; ---------------------------------------------------------------------------
-;; Pending-thread (out-of-order delivery rescue)
+;; Email builders
 ;; ---------------------------------------------------------------------------
 
 (defn- mk-email
@@ -179,7 +174,7 @@
      (:email/pending-thread? (d/pull db [:email/pending-thread?] e)))))
 
 ;; ---------------------------------------------------------------------------
-;; Scenario helpers: a few mails, digested in order, then asserted on.
+;; Scenario helpers: a few emails, digested in order, then asserted on.
 ;; ---------------------------------------------------------------------------
 
 (defn- mid [id] (str "<" id "@test.org>"))
@@ -195,13 +190,13 @@
 (def ^:private list-headers "{\"List-Id\" \"<list.test.org>\"}")
 
 (def ^:private mail-clock
-  "Hours elapsed since the first scenario mail: each mail is dated
+  "Hours elapsed since the first scenario email: each email is dated
   one hour after the previous one, across calls and tests."
   (atom 0))
 
 (defn- digest-mails!
-  "Store and digest `mails` in order on `source`, one hour apart.  A
-  mail is [id from subject body & opts]: `id` and `from` are expanded
+  "Store and digest `mails` in order on `source`, one hour apart.  An
+  email is [id from subject body & opts]: `id` and `from` are expanded
   to <id@test.org> and from@test.org; opts are :re (the id it replies
   to), :refs (ids, default [re]) and mk-email's :html, :attachments
   and :headers."
@@ -286,7 +281,7 @@
         (is (nil? (:report/acked r)))
         (is (nil? (:report/owned r)))
         (is (some? (:report/urgent r)))))
-    (testing "the text extracted from an HTML-only mail is read like a text body"
+    (testing "the text extracted from an HTML-only email is read like a text body"
       (let [r (report conn "h")]
         (is (= :bug (:report/type r)))
         (is (some? (:report/acked r)))))))
@@ -349,9 +344,9 @@
                    ["m1" "maint" "Re: [BUG] Mixed" "Confirmed.\nOwned-by: fixer@test.org\n" :re "m"]
                    ["m2" "maint" "Re: [BUG] Mixed" "Fixed.\nNot closed\n" :re "m"]
                    ["m3" "maint" "Re: [BUG] Mixed" "Confirmed.\nTopics: regression\n" :re "m"])
-    (testing "a set then its retraction in one mail leave nothing"
+    (testing "a set then its retraction in one email leave nothing"
       (is (nil? (:report/acked (report conn "l")))))
-    (testing "a word and a line in one mail both apply; a line wins over a word"
+    (testing "a word and a line in one email both apply; a line wins over a word"
       (let [r (report conn "m")]
         (is (some? (:report/acked r)))
         (is (= "fixer@test.org" (:report/owned-address r)))
@@ -414,7 +409,7 @@
                    ["n" "user" "[BUG] New report" "Superseded-by: <o@test.org>\nRelated-to: <b@test.org>\n"])
     (testing "a commit message starting a line with a closing word does not close its patch"
       (is (nil? (:report/closed (report conn "p")))))
-    (testing "triggers of the opening mail are ignored, its annotations apply"
+    (testing "triggers of the opening email are ignored, its annotations apply"
       (let [r (report conn "b")]
         (is (nil? (:report/owned r)))
         (is (nil? (:report/closed r)))
@@ -642,7 +637,7 @@
       (is (= "parser" (:report/topic-value r2)) "the new report keeps its own label topic")
       (is (nil? (:report/important r2)))
       (is (some? (:report/series r1))
-          "a mail carrying several patches gets a series of its own"))))
+          "an email carrying several patches gets a series of its own"))))
 
 ;; ---------------------------------------------------------------------------
 ;; Series
@@ -688,9 +683,13 @@
         (is (related? conn "k2" "k1"))
         (is (not= s1 (:series/id (:report/series (report conn "k3")))))))))
 
+;; ---------------------------------------------------------------------------
+;; Threading: pending replies, rescue, TTL flush
+;; ---------------------------------------------------------------------------
+
 (deftest pending-thread-in-order-typical
-  (testing "In-order: a root is never pending; a reply arriving after its
-            parent is not pending either and its command applies."
+  (testing "in order: a root is never pending; a reply arriving after its
+            parent is not pending either and its command applies"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<inord-1@test.org>"
@@ -713,11 +712,11 @@
             "A root email (no In-Reply-To) is never pending")
         (is (some? r) "Bug report created")
         (is (false? (pending? db "<inord-2@test.org>"))
-            "Reply with resolved IRT should not be pending")
+            "Reply with resolved In-Reply-To should not be pending")
         (is (some? (:report/closed r)) "Bug should be closed by the reply")))))
 
 (deftest pending-thread-out-of-order-rescue
-  (testing "Out-of-order : reply ingested before parent => pending, then retried."
+  (testing "out of order: a reply ingested before its parent is pending, then retried"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<ooo-reply@test.org>"
@@ -729,12 +728,12 @@
                           "direct")
       (let [db (d/db conn)]
         (is (true? (pending? db "<ooo-reply@test.org>"))
-            "Reply should be flagged pending while IRT is absent")
+            "Reply should be flagged pending while In-Reply-To is absent")
         (is (not (report-exists? db "<ooo-bug@test.org>"))
             "No report yet for the missing parent"))
 
-      ;; 2. Parent arrives => its post-process retry hook should re-process
-      ;;    the pending reply and apply the command.
+      ;; Parent arrives => its post-process retry hook re-processes
+      ;; the pending reply and applies the command.
       (store-and-process! conn
                           (mk-email {:mid "<ooo-bug@test.org>"
                                      :subject "[BUG] crash"
@@ -747,12 +746,12 @@
         (is (false? (pending? db "<ooo-reply@test.org>"))
             "Pending flag must be cleared after retry")
         (is (some? (:report/closed r))
-            "Bug should now be closed via the retried 'Closed.' trigger")))))
+            "Bug should be closed via the retried 'Closed.' trigger")))))
 
 (deftest carrier-dispatch-supersedes-applies-to-new-report
-  (testing "A reply that creates a new report AND carries Supersedes:
+  (testing "a reply that creates a new report and carries Supersedes:
             <external-mid> applies the relation to the new report
-            (closes the external target), not to the thread parent."
+            (closes the external target), not to the thread parent"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<old-bug@test.org>"
@@ -761,7 +760,7 @@
                                      :date #inst "2026-05-01T10:00:00"
                                      :body "narrow report\n"})
                           "direct")
-      ;; 2. Unrelated parent thread (will be the In-Reply-To target).
+      ;; Unrelated parent thread (will be the In-Reply-To target).
       (store-and-process! conn
                           (mk-email {:mid "<thread-root@test.org>"
                                      :subject "[BUG] something else"
@@ -769,12 +768,8 @@
                                      :date #inst "2026-05-01T11:00:00"
                                      :body "another bug\n"})
                           "direct")
-      ;; 3. A reply that itself opens a new [BUG] and supersedes the
-      ;;    old bug from step 1.  Before the carrier loosening the
-      ;;    Supersedes: would have been dispatched to <thread-root>
-      ;;    (the nearest report in the thread), where it would have
-      ;;    no useful meaning.  With the loosening it lands on the
-      ;;    new report and closes <old-bug>.
+      ;; A reply opening a new [BUG]: its Supersedes: applies to the
+      ;; new report, not to <thread-root>, and closes <old-bug>.
       (store-and-process! conn
                           (mk-email {:mid "<new-bug@test.org>"
                                      :subject "[BUG] broader framing"
@@ -796,10 +791,9 @@
             "the thread parent (unrelated to the supersede) is untouched")))))
 
 (deftest oversized-mid-thread-and-close
-  (testing "A report whose Message-ID far exceeds the LMDB key limit is
+  (testing "a report whose Message-ID far exceeds the LMDB key limit is
             stored, threaded, and closable: every mid-keyed lookup goes
-            through the fixed-length hash (regression: MDB_BAD_VALSIZE
-            used to lose the closing reply)."
+            through the fixed-length hash"
     (th/with-db [conn]
       (let [long-mid (str "<" (apply str (repeat 400 "a")) "@x>")]
         (store-and-process! conn
@@ -825,10 +819,10 @@
           (is (= :resolved (:report/close-reason r))))))))
 
 (deftest reply-to-absent-parent-defers-commands-until-rescue
-  (testing "A reply that creates a report while its (long-mid) parent is
+  (testing "a reply that creates a report while its (long-mid) parent is
             absent from the DB goes pending: its body commands are
             deferred, then applied when the parent arrives and the
-            rescue re-processes the reply."
+            rescue re-processes the reply"
     (th/with-db [conn]
       (let [parent-mid (str "<" (apply str (repeat 250 "p")) "@x>")]
         (store-and-process! conn
@@ -858,7 +852,8 @@
             "deferred Important. applied after the rescue")))))
 
 (deftest pending-thread-references-anchor
-  (testing "Reply with missing IRT but a known References ancestor is threaded immediately."
+  (testing "a reply with a missing In-Reply-To but a known References
+            ancestor is threaded immediately"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<shared-bug@test.org>"
@@ -867,9 +862,9 @@
                                      :date #inst "2026-05-01T10:00:00"
                                      :body "broken\n"})
                           "direct")
-      ;; 2. Reply whose IRT points to a missing intermediate, but
-      ;;    References include the root => no longer pending: the
-      ;;    References ancestor anchors the thread.
+      ;; Reply whose In-Reply-To points to a missing intermediate, but
+      ;; whose References include the root => not pending: the
+      ;; References ancestor anchors the thread.
       (store-and-process! conn
                           (mk-email {:mid "<shared-reply@test.org>"
                                      :subject "Re: [BUG] flaky"
@@ -887,7 +882,7 @@
             "Root bug must be closed by the Closed. trigger right away")))))
 
 (deftest pending-thread-splice-through-stored
-  (testing "thread-lookup splices through a stored pending intermediate to reach the report."
+  (testing "thread-lookup splices through a stored pending intermediate to reach the report"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<spl-bug@test.org>"
@@ -896,9 +891,9 @@
                                      :date #inst "2026-05-01T10:00:00"
                                      :body "broken\n"})
                           "direct")
-      ;; 2. An intermediate reply arrives BUT its own IRT points to
-      ;;    a missing message (and no References) => flagged pending,
-      ;;    *not* attached as a descendant of the bug report.
+      ;; An intermediate reply whose own In-Reply-To points to a
+      ;; missing email (and no References) => flagged pending, not
+      ;; attached as a descendant of the bug report.
       (store-and-process! conn
                           (mk-email {:mid "<spl-mid@test.org>"
                                      :subject "Re: [BUG] flaky"
@@ -907,13 +902,12 @@
                                      :in-reply-to "<spl-missing@test.org>"
                                      :body "tracking\n"})
                           "direct")
-      ;; Sanity check: intermediate is pending and not attached.
       (is (true? (pending? (d/db conn) "<spl-mid@test.org>"))
-          "Setup: intermediate must be pending (its IRT is unknown)")
-      ;; 3. Final reply with IRT = the stored pending intermediate
-      ;;    (no References). With splicing, thread-lookup walks
-      ;;    through the pending intermediate's own ancestor mids and
-      ;;    reaches the bug report -- so Closed. applies.
+          "Setup: intermediate must be pending (its In-Reply-To is unknown)")
+      ;; Final reply whose In-Reply-To is the stored pending
+      ;; intermediate: thread-lookup walks through the intermediate's
+      ;; own ancestor mids and reaches the bug report, so Closed.
+      ;; applies.
       (store-and-process! conn
                           (mk-email {:mid "<spl-final@test.org>"
                                      :subject "Re: [BUG] flaky"
@@ -931,10 +925,9 @@
             "Closed. must reach the bug via splicing through the pending intermediate")))))
 
 (deftest pending-thread-splice-no-references
-  (testing "Splicing also works when the final reply has no References at all."
-    ;; This is the PavoDive case: a late reply whose only ancestor mid
-    ;; is the immediate parent, and that parent itself is stored but
-    ;; pending (broken by a missing IRT of its own).
+  (testing "splicing also works when the final reply has no References at all"
+    ;; A late reply whose only ancestor mid is its immediate parent;
+    ;; that parent is stored, with a missing In-Reply-To of its own.
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<nr-bug@test.org>"
@@ -953,11 +946,11 @@
                                             "<nr-missing@test.org>"]
                                      :body "tracking\n"})
                           "direct")
-      ;; Intermediate has a known References ancestor (the bug), so
-      ;; with (1) it's NOT pending and is attached as a descendant.
+      ;; The intermediate's References name the bug: it is threaded,
+      ;; not pending.
       (is (false? (pending? (d/db conn) "<nr-mid@test.org>"))
           "Intermediate must be threaded via its References anchor")
-      ;; Final reply with NO References, IRT to the intermediate.
+      ;; Final reply: no References, In-Reply-To set to the intermediate.
       (store-and-process! conn
                           (mk-email {:mid "<nr-final@test.org>"
                                      :subject "Re: [BUG] flaky"
@@ -969,12 +962,12 @@
       (let [db (d/db conn)
             r  (get-report db "<nr-bug@test.org>")]
         (is (false? (pending? db "<nr-final@test.org>"))
-            "Final reply is anchored via its IRT (stored intermediate)")
+            "Final reply is anchored via its In-Reply-To (stored intermediate)")
         (is (some? (:report/closed r))
-            "Bug closed via the chain: final -> intermediate -> bug")))))
+            "Bug closed via the chain final => intermediate => bug")))))
 
 (deftest pending-thread-ttl-flush-respects-the-window
-  (testing "TTL flush forces processing of pending emails older than the window only."
+  (testing "TTL flush forces processing of pending emails older than the window only"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<ttl-bug@test.org>"
@@ -983,7 +976,7 @@
                                      :date #inst "2026-04-01T10:00:00"
                                      :body "broken\n"})
                           "direct")
-      ;; Reply whose IRT target never arrives -- manually backdate
+      ;; Reply whose In-Reply-To target never arrives -- manually backdate
       ;; ingested-at to simulate an old pending email.
       (let [old-date #inst "2026-04-01T11:00:00"]
         (d/transact! conn
@@ -1020,9 +1013,9 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest cover-letter-broadcast
-  (testing "Commands sent in reply to a patch-series cover letter
-            propagate to every patch of the series, EXCEPT relation
-            commands which stay on the cover only."
+  (testing "commands sent in reply to a patch-series cover letter
+            propagate to every patch of the series, except relation
+            commands which stay on the cover only"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<other-bug@test.org>"
@@ -1031,7 +1024,6 @@
                                      :date #inst "2026-06-01T08:00:00"
                                      :body "another report\n"})
                           "direct")
-      ;; Cover letter (0/3) + 3 patches.
       (store-and-process! conn
                           (mk-email {:mid "<cov@test.org>"
                                      :subject "[PATCH cl 0/3] Refactor X"
@@ -1074,30 +1066,26 @@
                                           (:report/message-id %))
                                       (all-related r)))]
         (testing "Acked. propagates to cover and every patch"
-          (is (some? (:report/acked cover)) "cover acked")
-          (is (some? (:report/acked p1))    "patch 1/3 acked")
-          (is (some? (:report/acked p2))    "patch 2/3 acked")
-          (is (some? (:report/acked p3))    "patch 3/3 acked"))
+          (is (some? (:report/acked cover)))
+          (is (some? (:report/acked p1)))
+          (is (some? (:report/acked p2)))
+          (is (some? (:report/acked p3))))
         (testing "Deadline: propagates to cover and every patch"
-          (is (some? (:report/deadline-value cover)) "cover has deadline")
-          (is (some? (:report/deadline-value p1))    "patch 1/3 has deadline")
-          (is (some? (:report/deadline-value p2))    "patch 2/3 has deadline")
-          (is (some? (:report/deadline-value p3))    "patch 3/3 has deadline"))
+          (is (some? (:report/deadline-value cover)))
+          (is (some? (:report/deadline-value p1)))
+          (is (some? (:report/deadline-value p2)))
+          (is (some? (:report/deadline-value p3))))
         (testing "Related-to stays on the cover only"
-          (is (related-to-other? cover)
-              "cover is related-to the target bug")
-          (is (not (related-to-other? p1))
-              "patch 1/3 has no relation to the target")
-          (is (not (related-to-other? p2))
-              "patch 2/3 has no relation to the target")
-          (is (not (related-to-other? p3))
-              "patch 3/3 has no relation to the target"))))))
+          (is (related-to-other? cover))
+          (is (not (related-to-other? p1)))
+          (is (not (related-to-other? p2)))
+          (is (not (related-to-other? p3))))))))
 
 (deftest series-restart-keeps-own-cover-series
-  (testing "A re-roll posted with a fresh cover letter supersedes the
-            old series WITHOUT closing the series its own cover just
+  (testing "a re-roll sent with a fresh cover letter supersedes the
+            old series without closing the series its own cover just
             created: the numbered patches join the cover's series, and
-            a close command on the cover reaches them."
+            a close command on the cover reaches them"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<sr-bug@test.org>"
@@ -1165,7 +1153,7 @@
           (is (= 2 (series-patch-count db "t|user@test.org|2")))
           (is (nil? (get-series-by-id db "t|user@test.org|2#2"))
               "no orphan series is created for the numbered patches")))
-      ;; Applied. on the cover must now reach both patches.
+      ;; Applied. on the cover reaches both patches.
       (store-and-process! conn
                           (mk-email {:mid "<sr-applied@test.org>"
                                      :subject "Re: [PATCH t v2 0/2] revamp"
@@ -1187,7 +1175,7 @@
 (deftest cover-letter-broadcast-supersede
   (testing "Superseded-by: on a cover letter supersedes every patch:
             each report closes with reason :superseded and points to
-            the same target via :rel/supersedes."
+            the same target via :rel/supersedes"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<target-bug@test.org>"
@@ -1238,12 +1226,12 @@
           (is (= :superseded (:report/close-reason r))
               (str label " has :superseded reason"))
           (is (= "<target-bug@test.org>" (target-mid r))
-              (str label " is :rel/supersedes -> target-bug")))))))
+              (str label " is superseded by target-bug")))))))
 
 (deftest patch-close-stays-scoped-to-the-patch
   (testing "Applied. in reply to one patch closes only that patch: the
             series-wide close belongs to the cover letter alone, with
-            or without a cover in the series."
+            or without a cover in the series"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<pcs-cov@test.org>"
@@ -1276,7 +1264,7 @@
             "its sibling stays open")
         (is (nil? (:report/closed (get-report db "<pcs-cov@test.org>")))
             "the cover stays open"))
-      ;; Series WITHOUT a cover letter.
+      ;; Series without a cover letter.
       (doseq [i [1 2]]
         (store-and-process! conn
                             (mk-email {:mid (str "<pns-p" i "@test.org>")
@@ -1300,14 +1288,11 @@
             "its sibling stays open even without a cover letter")))))
 
 (deftest supersede-reaches-sibling-branch-revision
-  (testing "v3 replying to a reviewer's comment (not to v2 directly) still
-            closes v2 as :superseded.  Regression: v2 replied straight to
-            v1, but the reviewer's comment -- and so v3 -- branched off v1
-            on a different reply path that never mentions v2.  Walking only
-            the immediate ancestor chain (`nearest-report-eids`) missed this
-            still-open sibling; `open-patch-eids-by-sender` closes the gap.
-            v2's From is cased differently from v1's and v3's: the
-            sender-wide search must match case-insensitively."
+  (testing "v3 replying to a reviewer's comment (not to v2) closes v2
+            as :superseded: v2 and v3 sit on different reply paths
+            under v1, and the sender-wide search
+            (`open-patch-eids-by-sender`) reaches v2, matching its
+            differently-cased From case-insensitively"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<v1@test.org>"
@@ -1351,7 +1336,7 @@
             v1 (get-report db "<v1@test.org>")
             v2 (get-report db "<v2@test.org>")
             v3 (get-report db "<v3@test.org>")]
-        (is (some? v3) "v3 report was created")
+        (is (some? v3))
         (is (some? (:report/closed v1)) "v1 was closed (superseded by v2)")
         (is (some? (:report/closed v2))
             "v2 was closed (superseded by v3) despite not being on v3's reply chain, and its differently-cased From")
@@ -1361,7 +1346,7 @@
 (deftest close-command-follows-supersession-chain
   (testing "Applied. in reply to a superseded revision's branch closes
             the live head of the supersession chain, even when that head
-            lives on a sibling thread branch never mentioned by the reply."
+            lives on a sibling thread branch never mentioned by the reply"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<sc-v1@test.org>"
@@ -1422,11 +1407,11 @@
         (is (= "admin@test.org" (:report/closed-address v3)))))))
 
 (deftest supersede-does-not-cross-unrelated-threads
-  (testing "Two patches from the same sender with the same (generic,
+  (testing "two patches from the same sender with the same (generic,
             recycled) subject, but that never share any common
             ancestor, must not be conflated: same sender is not enough
             -- `open-patch-eids-by-sender` candidates must also pass
-            `shares-common-ancestor?`."
+            `shares-common-ancestor?`"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<typo-fix-1@test.org>"
@@ -1460,18 +1445,18 @@
             typo1  (get-report db "<typo-fix-1@test.org>")
             other  (get-report db "<other-root@test.org>")
             typo2  (get-report db "<typo-fix-2@test.org>")]
-        (is (some? typo2) "typo-fix-2 report was created")
+        (is (some? typo2))
         (is (nil? (:report/closed typo1))
             "typo-fix-1 stays open: same sender/subject but no common ancestor with typo-fix-2")
         (is (nil? (:report/closed other))
             "other-root stays open: different subject entirely")))))
 
 (deftest version-supersede-does-not-cross-series-siblings
-  (testing "Two DIFFERENT patches in the same versioned series must not
+  (testing "two different patches in the same versioned series must not
             supersede each other just because they share a version and a
             colon-topic prefix (e.g. both '[PATCH vN k/m] ox-texinfo: ...'
             parse topic 'ox-texinfo').  Auto-supersession must key on the
-            full normalized content subject, not the module prefix."
+            full normalized content subject, not the module prefix"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<cover@test.org>"
@@ -1513,7 +1498,7 @@
         (is (some? (:report/closed a1)) "A's v1 was superseded by A's v2 (same content)")
         (is (nil? (:report/closed b1))
             "B's v1 stays open: different content title, despite shared 'ox-texinfo' topic and matching version family"))
-      ;; B is now resent as v2 too -- its v1 must close this time.
+      ;; B is resent as v2 too -- its v1 must close this time.
       (store-and-process! conn
                           (mk-email {:mid "<b2@test.org>"
                                      :subject "[PATCH v2 2/2] ox-texinfo: Define definition commands"
@@ -1540,13 +1525,10 @@
         "diff --git a/x.el b/x.el\n--- a/x.el\n+++ b/x.el\n@@ -1 +1 @@\n-a\n+b\n")})
 
 (deftest supersede-vetoed-when-patch-content-differs
-  (testing "Two DIFFERENT patches from the same sender that share the
-            email (thread) subject and a common ancestor must NOT
-            supersede each other -- the attached patch's filename /
-            internal Subject reveals they are distinct patches (real
-            case: ob-screen 'respect custom screen location' vs 'support
-            :var header parameter').  A genuine re-send of the SAME patch
-            (matching filename) still supersedes."
+  (testing "same sender, thread subject and common ancestor, but a
+            different attached patch (filename / internal Subject): no
+            supersession; a re-send of the same patch (matching
+            filename) supersedes"
     (th/with-db [conn]
       (store-and-process! conn
                           (assoc (mk-email {:mid "<a@test.org>"
@@ -1567,7 +1549,7 @@
                                      :in-reply-to "<a@test.org>"
                                      :body "Looks interesting.\n"})
                           "direct")
-      ;; B: a DIFFERENT patch, same thread subject, cousin branch.
+      ;; B: a different patch, same thread subject, cousin branch.
       (store-and-process! conn
                           (assoc (mk-email {:mid "<b@test.org>"
                                             :subject "Re: [PATCH] ob-screen: babel improvements"
@@ -1582,8 +1564,8 @@
       (let [db (d/db conn)
             a  (get-report db "<a@test.org>")]
         (is (nil? (:report/closed a))
-            "A stays OPEN: B is a different patch (distinct filename/Subject) despite the shared thread subject"))
-      ;; C: a genuine re-send of the SAME patch as A -- must supersede A.
+            "A stays open: B is a different patch (distinct filename/Subject) despite the shared thread subject"))
+      ;; C: a genuine re-send of the same patch as A -- must supersede A.
       (store-and-process! conn
                           (assoc (mk-email {:mid "<c@test.org>"
                                             :subject "Re: [PATCH] ob-screen: babel improvements"
@@ -1598,7 +1580,7 @@
       (let [db (d/db conn)
             a  (get-report db "<a@test.org>")]
         (is (some? (:report/closed a))
-            "A is now closed: C carries the SAME patch (matching filename/Subject), a real re-send")))))
+            "A is closed: C carries the same patch (matching filename/Subject), a real re-send")))))
 
 (defn- fp-inline-body
   "An email body carrying an inline `git format-patch`, so
@@ -1613,12 +1595,9 @@
        "diff --git a/x.el b/x.el\n--- a/x.el\n+++ b/x.el\n@@ -1 +1 @@\n-a\n+b\n"))
 
 (deftest supersede-vetoed-for-inline-patches-too
-  (testing "The content veto also protects inline-patch reports: the
-            generic \"inline.patch\" filename carries no signal, but the
-            parsed internal Subject does, so a reply attaching a
-            DIFFERENT patch must not supersede an inline-patch original
-            under the same thread subject -- while a re-send of the same
-            patch (as attachment) still does."
+  (testing "the content veto reads an inline patch's internal Subject too:
+            a reply attaching a different patch does not supersede it,
+            a re-send of the same patch (as attachment) does"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<a@test.org>"
@@ -1627,7 +1606,7 @@
                                      :date #inst "2026-01-05T00:00:00"
                                      :body (fp-inline-body "[PATCH] tools: add frobnicator")})
                           "direct")
-      ;; B: DIFFERENT patch attached, same thread subject.
+      ;; B: different patch attached, same thread subject.
       (store-and-process! conn
                           (assoc (mk-email {:mid "<b@test.org>"
                                             :subject "Re: [PATCH] tools: assorted improvements"
@@ -1642,8 +1621,8 @@
       (let [db (d/db conn)
             a  (get-report db "<a@test.org>")]
         (is (nil? (:report/closed a))
-            "A stays OPEN: its inline internal Subject differs from B's patch"))
-      ;; C: the SAME patch as A's inline one, re-sent as attachment.
+            "A stays open: its inline internal Subject differs from B's patch"))
+      ;; C: the same patch as A's inline one, re-sent as attachment.
       (store-and-process! conn
                           (assoc (mk-email {:mid "<c@test.org>"
                                             :subject "Re: [PATCH] tools: assorted improvements"
@@ -1662,7 +1641,7 @@
 
 (deftest normalize-subject-widening
   (testing "parenthesized version markers and punctuation don't split
-            otherwise-identical subjects (real corpus cases), but
+            otherwise-identical subjects, but
             distinct wording still does"
     (let [norm #'digest/normalize-subject]
       (are [a b] (= (norm a) (norm b))
@@ -1676,7 +1655,7 @@
         "[PATCH] org-protocol: decode \"+\" in query part as space")
       (are [a b] (not= (norm a) (norm b))
         "[PATCH] Speed up tangling" "[PATCH] Improve tangling"
-        ;; parenthesized text that is NOT a version marker is kept
+        ;; parenthesized text that is not a version marker is kept
         "add tests for ob-haskell (ghci)" "add tests for ob-haskell"
         ;; bare numbers are significant (series positions, counts)
         "[PATCH] Fix part 2" "[PATCH] Fix part 3")
@@ -1686,8 +1665,7 @@
 (deftest supersede-tolerates-version-marker-and-punctuation
   (testing "an unnumbered re-send whose subject differs only by a
             parenthesized version marker and punctuation still
-            supersedes the original (real cases: '(v3) New LaTeX code
-            export option' / 'respect, filtering')"
+            supersedes the original"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<v1@test.org>"
@@ -1708,7 +1686,7 @@
       (let [db (d/db conn)
             v1 (get-report db "<v1@test.org>")
             v2 (get-report db "<v2@test.org>")]
-        (is (some? v2) "v2 report was created")
+        (is (some? v2))
         (is (some? (:report/closed v1))
             "v1 closed despite the (v2) marker and comma in one subject")
         (is (= :superseded (:report/close-reason v1)))
@@ -1716,10 +1694,8 @@
 
 (deftest supersede-bare-patch-subject-falls-back-to-idents
   (testing "a bare '[PATCH]' subject normalizes to nil, so it can't
-            subject-match anything (no more \"\" == \"\" collisions);
-            instead, matching patch identifiers on both sides stand in
-            for the subject (real case: 87fstreec8, tecosaur's
-            proportional image widths patch resent as 'Re: [PATCH]')"
+            subject-match anything; instead, matching patch identifiers
+            on both sides stand in for the subject"
     (th/with-db [conn]
       (store-and-process! conn
                           (assoc (mk-email {:mid "<a@test.org>"
@@ -1731,7 +1707,7 @@
                                  [(fp-attachment "0001-org-Display-proportional-image-widths.patch"
                                                  "[PATCH] org: Display proportional image widths")])
                           "direct")
-      ;; B: also subject-less, direct reply, but a DIFFERENT patch.
+      ;; B: also subject-less, direct reply, but a different patch.
       (store-and-process! conn
                           (assoc (mk-email {:mid "<b@test.org>"
                                             :subject "Re: [PATCH]"
@@ -1746,8 +1722,8 @@
       (let [db (d/db conn)
             a  (get-report db "<a@test.org>")]
         (is (nil? (:report/closed a))
-            "A stays OPEN: no subject signal and B's idents differ"))
-      ;; C: subject-less re-send of the SAME patch -- idents stand in.
+            "A stays open: no subject signal and B's idents differ"))
+      ;; C: subject-less re-send of the same patch -- idents stand in.
       (store-and-process! conn
                           (assoc (mk-email {:mid "<c@test.org>"
                                             :subject "Re: [PATCH]"
@@ -1766,9 +1742,9 @@
         (is (= :superseded (:report/close-reason a)))))))
 
 (deftest stale-old-version-does-not-close-newer
-  (testing "A re-ingested old v2 (cross-post, resend, out-of-order
+  (testing "a re-ingested old v2 (cross-post, resend, out-of-order
             ingestion) must not close the live v3: the version-order
-            guard spares candidates newer than the new patch."
+            guard spares candidates newer than the new patch"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<sv-v1@test.org>"
@@ -1814,14 +1790,14 @@
             "the re-ingested v2 copy still creates its own report")
         (is (= :superseded (:report/close-reason v2)) "v2 stays superseded by v3")
         (is (nil? (:report/closed v3))
-            "the live v3 must NOT be closed by the re-ingested old v2")))))
+            "the live v3 must not be closed by the re-ingested old v2")))))
 
 (deftest supersede-reaches-sender-patches-without-nearest-report
-  (testing "v1 posted in reply to a non-report mail is still superseded
+  (testing "v1 posted in reply to a non-report email is still superseded
             by a v2 posted on another branch of the same thread, even
             though no thread ancestor of v2 is a report (`nearest-eids`
             is empty): the sender-wide candidate pool must not be gated
-            on nearest thread reports."
+            on nearest thread reports"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<nn-root@test.org>"
@@ -1862,18 +1838,18 @@
       (let [db (d/db conn)
             v1 (get-report db "<nn-v1@test.org>")
             v2 (get-report db "<nn-v2@test.org>")]
-        (is (some? v2) "v2 report was created")
+        (is (some? v2))
         (is (some? (:report/closed v1))
             "v1 closed despite no report among v2's thread ancestors")
         (is (= :superseded (:report/close-reason v1)))
         (is (nil? (:report/closed v2)) "v2 stays open")))))
 
 (deftest topic-less-series-do-not-conflate
-  (testing "Two topic-less series (no bracket topic, no colon topic)
+  (testing "two topic-less series (no bracket topic, no colon topic)
             from the same sender on unrelated threads stay distinct,
             and the second cover letter must not overwrite the first
             series' cover: without a topic there is no safe fallback
-            key, so threading is the only grouping mechanism."
+            key, so threading is the only grouping mechanism"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<tl-cover-a@test.org>"
@@ -1922,10 +1898,6 @@
                (get-in series-b [:series/cover-letter :email/message-id]))
             "series B's cover letter did not overwrite series A's")))))
 
-;; ---------------------------------------------------------------------------
-;; report-entity :report/has-ics is scoped to announcements
-;; ---------------------------------------------------------------------------
-
 (deftest report-entity-has-ics-scoped-to-announcements
   (let [email {:email/attachments [{:attachment/filename     "invite.ics"
                                     :attachment/content-type "text/calendar"}]
@@ -1938,10 +1910,6 @@
     (testing "other types are never flagged, even with an .ics attachment"
       (is (false? (has-ics :bug)))
       (is (false? (has-ics :patch))))))
-
-;; ---------------------------------------------------------------------------
-;; report-entity stores :report/patches at creation
-;; ---------------------------------------------------------------------------
 
 (def ^:private format-patch-text
   (str "From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\n"
@@ -1972,12 +1940,11 @@
 
 ;; ---------------------------------------------------------------------------
 ;; Pending emails surface their patches at creation, without duplication
-;; on the TTL-flush retry (regression: patches used to wait on Phase 4,
-;; which pending emails skip)
+;; on the TTL-flush retry
 ;; ---------------------------------------------------------------------------
 
 (deftest pending-patch-stored-at-creation
-  (testing "A [PATCH] reply whose parent is missing gets its patches immediately."
+  (testing "a [PATCH] reply whose parent is missing gets its patches immediately"
     (th/with-db [conn]
       (store-and-process!
        conn
@@ -2009,7 +1976,7 @@
             "Flush retry must not duplicate the stored patches")))))
 
 (deftest trailer-collection
-  (testing "Git person trailers in replies are collected on patch reports."
+  (testing "git person trailers in replies are collected on patch reports"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<tr-bug@test.org>"
@@ -2019,7 +1986,7 @@
                                      :body "it is broken\n"})
                           "direct")
       ;; Cover letter (0/2) + 2 patches.  The patch emails carry their
-      ;; own Signed-off-by, which must NOT leak onto the cover.
+      ;; own Signed-off-by, which must not leak onto the cover.
       (store-and-process! conn
                           (mk-email {:mid "<tr-cov@test.org>"
                                      :subject "[PATCH tr 0/2] Refactor Y"
@@ -2091,7 +2058,7 @@
           (is (empty? (trailers bug))))))))
 
 (deftest trailer-collection-edges
-  (testing "Standalone patch (no series) and pending-reply rescue."
+  (testing "standalone patch (no series) and pending-reply rescue"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<te-rev@test.org>"
@@ -2122,10 +2089,10 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest not-closed-reopens-what-the-closure-propagated
-  (testing "Applying a patch supersedes the still-open revisions upthread
+  (testing "applying a patch supersedes the still-open revisions upthread
             (the cross-sender case arrival-time auto-supersession misses);
             Not closed. then reopens the bug it resolved and the revision
-            it retired, unless another email closed them since."
+            it retired, unless another email closed them since"
     (th/with-db [conn]
       (let [process! #(store-and-process! conn % "direct")
             report   #(get-report (d/db conn) %)
@@ -2213,8 +2180,8 @@
           (is (= "<un-by-hand@test.org>" (closer "<un-bug@test.org>"))))))))
 
 (deftest applied-revision-respects-patch-triggers-opt-out
-  (testing "Sources with :patch-triggers? false skip the upthread
-            supersession, like every other :resolved propagation."
+  (testing "sources with :patch-triggers? false skip the upthread
+            supersession, like every other :resolved propagation"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<nt-v1@test.org>"
@@ -2286,7 +2253,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest pending-replay-records-denial-once
-  (testing "A denied creation on a pending email is recorded once, not at each replay."
+  (testing "a denied creation on a pending email is recorded once, not at each replay"
     (th/with-db [conn]
       (let [recorded (atom [])]
         (with-redefs [commands/record-failure! (fn [entry] (swap! recorded conj entry))]
@@ -2307,7 +2274,7 @@
           (is (= 1 (count @recorded)) "the TTL flush does not record it again"))))))
 
 (deftest closed-report-bareword-records-no-scope-failure
-  (testing "A bareword that cannot apply to a closed report is not scope-checked."
+  (testing "a bareword that cannot apply to a closed report is not scope-checked"
     (th/with-db [conn]
       (let [recorded (atom [])
             smap     (assoc-in source-map ["direct" :commands]
@@ -2342,7 +2309,7 @@
               "no :insufficient-scope failure for a no-op word on a closed report"))))))
 
 (deftest failures-live-in-the-database
-  (testing "A refused command is one :failure entity, idempotent on a re-digest."
+  (testing "a refused command is one :failure entity, idempotent on a re-digest"
     (th/with-db [conn]
       (let [smap     (assoc-in source-map ["direct" :commands]
                                {:closed {:scope :maintainer}})
@@ -2395,7 +2362,7 @@
             (is (= t0 (born)))))))))
 
 (deftest digested-email-stamps-last-modified
-  (testing "bb export reads :meta/last-modified to skip a run: every digested email moves it."
+  (testing "bb export reads :meta/last-modified to skip a run: every digested email moves it"
     (th/with-db [conn]
       (let [stamp (fn []
                     (let [db (d/db conn)]
@@ -2443,15 +2410,10 @@
       (is (nil? (:report/topic-value (get-report (d/db conn) "<tp-bug@test.org>")))
           "No topics. clears the list"))))
 
-;; ---------------------------------------------------------------------------
-;; Regression tests: pending flag kept on failure, untagged v1 guard,
-;; release scoped to its source
-;; ---------------------------------------------------------------------------
-
 (deftest pending-flag-kept-when-commands-throw
-  (testing "A pending email whose Phase 3 throws stays pending for the
+  (testing "a pending email whose Phase 3 throws stays pending for the
             TTL flush, without failing the email that rescues it nor
-            the flush itself."
+            the flush itself"
     (th/with-db [conn]
       (let [orig   @#'digest/dispatch-commands!
             poison (fn [conn email & more]
@@ -2495,8 +2457,8 @@
               "the deferred command is applied by the flush"))))))
 
 (deftest stale-untagged-v1-does-not-close-newer
-  (testing "A late copy of an untagged [PATCH] spares the live v3,
-            sent after it."
+  (testing "a late copy of an untagged [PATCH] spares the live v3,
+            sent after it"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<uv-v1@test.org>"
@@ -2527,10 +2489,10 @@
         (is (some? (get-report db "<uv-v1-copy@test.org>"))
             "the late v1 copy still creates its own report")
         (is (nil? (:report/closed (get-report db "<uv-v3@test.org>")))
-            "the live v3 must NOT be closed by the untagged v1 copy")))))
+            "the live v3 must not be closed by the untagged v1 copy")))))
 
 (deftest release-closes-only-its-own-source-changes
-  (testing "[REL x] closes the open [CHG x] of its own source only."
+  (testing "[REL x] closes the open [CHG x] of its own source only"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<rs-chg-direct@test.org>"
@@ -2559,11 +2521,11 @@
         (is (some? (:report/closed (get-report db "<rs-chg-direct@test.org>")))
             "the release closes the change of its own source")
         (is (nil? (:report/closed (get-report db "<rs-chg-other@test.org>")))
-            "the release must NOT close another source's change")))))
+            "the release must not close another source's change")))))
 
 (deftest untagged-resend-closes-earlier-revision
-  (testing "An untagged [PATCH RESEND] sent after v2 replaces it: only a
-            candidate sent after the untagged patch is spared."
+  (testing "an untagged [PATCH RESEND] sent after v2 replaces it: only a
+            candidate sent after the untagged patch is spared"
     (th/with-db [conn]
       (store-and-process! conn
                           (mk-email {:mid "<rs-v1@test.org>"
@@ -2597,9 +2559,9 @@
             "the earlier v2 is superseded by the later untagged resend")))))
 
 (deftest undigested-ancestor-does-not-anchor
-  (testing "A parent stored but not digested (its digest failed and
+  (testing "a parent stored but not digested (its digest failed and
             will be retried) leaves the reply pending: its digest then
-            rescues the reply and applies the command."
+            rescues the reply and applies the command"
     (th/with-db [conn]
       (let [orig  @#'digest/thread-anchorable?
             calls (atom 0)
@@ -2643,11 +2605,11 @@
   (digest/can-create-report? source-cfg from-addr {:type rtype}))
 
 (deftest can-create-report-defaults
-  (testing "Default restricted set covers announcement/release/change"
+  (testing "default restricted set covers announcement/release/change"
     (is (false? (can-create? {} "user@x.org" :announcement)))
     (is (false? (can-create? {} "user@x.org" :release)))
     (is (false? (can-create? {} "user@x.org" :change))))
-  (testing "Other types pass by default"
+  (testing "other types pass by default"
     (is (true? (can-create? {} "user@x.org" :bug)))
     (is (true? (can-create? {} "user@x.org" :patch)))
     (is (true? (can-create? {} "user@x.org" :request)))))
@@ -2660,15 +2622,15 @@
             (str rtype " is open with empty :restricted-types"))))))
 
 (deftest can-create-report-custom-set
-  (testing "Custom restricted set restricts and opens types as declared"
+  (testing "custom restricted set restricts and opens types as declared"
     (let [cfg {:restricted-types #{:bug}}]
       (is (false? (can-create? cfg "user@x.org" :bug))
-          ":bug is now restricted")
+          ":bug is restricted")
       (is (true? (can-create? cfg "user@x.org" :announcement))
-          ":announcement is now open"))))
+          ":announcement is open"))))
 
 (deftest can-create-report-maintainer-always-passes
-  (testing "A maintainer can create any restricted type"
+  (testing "a maintainer can create any restricted type"
     (is (true? (can-create? {:maintainers ["lead@x.org"]} "Lead@x.org" :announcement)))
     (is (true? (can-create? {:maintainers ["lead@x.org"] :restricted-types #{:bug}}
                             "lead@x.org" :bug)))))

@@ -21,10 +21,6 @@
   (:import [java.time LocalDate ZoneOffset]
            [java.util Date]))
 
-;; ---------------------------------------------------------------------------
-;; Trailing punctuation
-;; ---------------------------------------------------------------------------
-
 (def trailing-punct "[.,;:?!]")
 
 ;; ---------------------------------------------------------------------------
@@ -82,8 +78,9 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:private strict-punct-actions
-  "Trigger actions that must NOT accept bare whitespace as a separator
-  (too many false positives with ordinary prose, e.g. \"Important note:\")."
+  "Bareword command ids that must NOT accept bare whitespace as a
+  separator (too many false positives with ordinary prose, e.g.
+  \"Important note:\")."
   #{:urgent :important})
 
 (defn- word-pattern [strict-punct? strict-syntax? & words]
@@ -118,7 +115,7 @@
        (str "^" prefix qs trailing-punct "?\\s*$")))))
 
 (def ^:private compile-word-patterns
-  "Compile an action=>words map into action=>regex."
+  "Compile a {cmd-id words} map into {cmd-id regex}."
   (memoize
    (fn [strict-syntax? action-map]
      (into {}
@@ -140,7 +137,7 @@
         (mapv #(str "Not " (str/lower-case %)) words))))
 
 (def ^:private compile-line-patterns
-  "Compile colon-line command patterns for a syntax mode."
+  "Compile the line command patterns for a syntax mode."
   (memoize
    (fn [strict-syntax? commands-map]
      (mapv (fn [cmd]
@@ -151,7 +148,7 @@
 (defn build-source-commands
   "Return a source-commands descriptor with keys:
     :word-patterns  -- {cmd-id regex} compiled bareword patterns
-    :line-patterns  -- [[cmd pattern] ...] compiled colon-line patterns
+    :line-patterns  -- [[cmd pattern] ...] compiled line command patterns
     :strict-syntax? -- boolean (true when :command-syntax is :strict)
     :overrides      -- per-command :scope/:report-types overrides"
   [source-cfg]
@@ -221,7 +218,7 @@
       (when (seq result) result))))
 
 (defn detect-lines
-  "Detect colon-line commands in `body-text`, using the precompiled
+  "Detect line commands in `body-text`, using the precompiled
   line patterns in `compiled` (from `build-source-commands`)."
   [report-type body-text overrides email-date compiled]
   (when body-text
@@ -288,7 +285,7 @@
                 (str "(audience: " (name (:failure/audience entity)) ")")))))
 
 (defn resolve-commands
-  "Fold a seq of parsed colon-line commands into a summary map.
+  "Fold a seq of parsed line commands into a summary map.
   NOT for bareword results (which map attrs to `true`, not addresses)."
   [lines]
   (reduce (fn [acc {:keys [action attr email-address date topics target-message-id]}]
@@ -449,7 +446,8 @@
   `proxy-state-attrs`).  The `-address` cache is stored lowercased
   so downstream comparisons against :email/author-address are
   case-insensitive.
-  Returns [tx-data new-sets] or nil if nothing to do."
+  Returns [tx-data new-sets close-reason], or nil when there is
+  nothing to do."
   [report-eid word-result email-eid from-addr current]
   (let [close-reason (:report/close-reason word-result)
         ref-result   (dissoc word-result :report/close-reason)
@@ -497,7 +495,7 @@
              :report/expiry   :report/expiry-value])))
 
 (defn- set-ref-value-tx
-  "Datoms to set the pose-email ref and the paired value in one shot.
+  "Datoms to set the setting-email ref and the paired value in one shot.
   `attr` must be a key of `setter-ref-attrs` with a non-nil paired
   value attr."
   [report-eid email-eid attr value]
@@ -505,7 +503,7 @@
    [:db/add report-eid (setter-ref-attrs attr) value]])
 
 (defn- retract-ref-value-tx
-  "Datoms to retract the pose-email ref and the paired value from
+  "Datoms to retract the setting-email ref and the paired value from
   `current`.  Skips the pair when the current value is absent."
   [report-eid current attr]
   (let [value-attr (setter-ref-attrs attr)
@@ -516,8 +514,9 @@
       val-cur (conj [:db/retract report-eid value-attr val-cur]))))
 
 (def ^:private paired-line-attrs
-  "Directives that share the same {pose-email ref + paired `-value` scalar}
-  tx shape.  Each row maps [resolved-set-key resolved-unset-key attr]:
+  "Line commands that share the same {setting-email ref + paired
+  `-value` scalar} tx shape.  Each row maps
+  [resolved-set-key resolved-unset-key attr]:
     - set-key   -- value in the resolved map that triggers an assertion
     - unset-key -- flag in the resolved map that triggers a retraction
     - attr      -- report attribute the pair targets"
@@ -578,9 +577,9 @@
 
 (defn- reopen-report!
   "Pull `report-eid`'s close state and transact a reopen iff it is
-  closed.  Returns true when a reopen actually ran.  Used in the
-  closure-relation flip and clear paths, where the report to reopen
-  may differ from the email's anchor report."
+  closed.  Returns true when a reopen actually ran.  Used where the
+  report to reopen may differ from the one the email commands
+  (closure-relation flip and clear, closure undo)."
   [conn report-eid]
   (let [pulled (d/pull (d/db conn) close-state-pull-pattern report-eid)
         tx     (reopen-tx report-eid pulled)]
@@ -607,7 +606,7 @@
         (into (build-topics-tx report-eid email-eid current resolved)))))
 
 (defn describe-lines
-  "Build a human-readable summary of applied colon-line commands."
+  "Build a human-readable summary of applied line commands."
   [resolved]
   (let [{:keys [set unset deadline undeadline? expiry unexpiry?
                 topics untopic?
@@ -647,11 +646,11 @@
         false)))
 
 (defn- describe-denied-line
-  "Rebuild a short, human-readable form of a parsed colon-line command
-  for use in failure records and logs.  Dates are formatted as ISO
+  "Rebuild a short, human-readable form of a parsed line command for
+  use in failure records and logs.  Dates are formatted as ISO
   (yyyy-MM-dd) so the failure record stays readable when rendered
-  verbatim in a notification email.  Falls back to the :syntax of the
-  looked-up command when the command carries no parameter."
+  verbatim in a notification email.  The other commands (every unset
+  except `Not related-to:`) render as their bare :syntax."
   [{:keys [id action email-address date topics target-message-id]}]
   (let [syntax (:syntax (get commands-by-id id))]
     (case action
@@ -667,9 +666,9 @@
       syntax)))
 
 (defn partition-lines-by-scope
-  "Pure decision behind `filter-permitted-lines`: split the `line-pred`
-  subset of `lines` into {:allowed [...] :denied [...]} by whether the
-  effective scope of each lets the sender act."
+  "Pure: the decision behind `filter-permitted-lines`.  Splits the
+  `line-pred` subset of `lines` into {:allowed [...] :denied [...]} by
+  whether the effective scope of each lets the sender act."
   [lines is-maintainer? line-pred]
   (let [{allowed true denied false}
         (group-by #(scope-permits? (:scope %) is-maintainer?)
@@ -694,8 +693,8 @@
 
 (defn- report-eid-by-mid
   "Report eid for `target-mid`, matching the root or any thread
-  descendant (parity with digest/reports-by-hash), or nil.
-  Resolution via bone.lookup, descendant join eid-bound."
+  descendant (parity with `digest/reports-by-hash`), or nil.
+  Resolution via `bone.lookup`, descendant join eid-bound."
   [db target-mid]
   (let [h (common/mid-hash target-mid)]
     (or (lookup/report-eid-by-hash db h)
@@ -704,11 +703,11 @@
                db e)))))
 
 (defn- resolve-target
-  "Look up the target report-eid for a relation command (Superseded-by:
-  or Duplicate-of:).  Returns {:target-eid :target-type :valid?} where
-  :valid? is true iff the target exists AND the type constraint passes
-  for `kind`.  A `target-mid` that resolves to a descendant of a report
-  resolves to the containing report (parity with threading)."
+  "Look up the target report-eid for a closure-relation command
+  (Superseded-by:, Supersedes: or Duplicate-of:).  Returns
+  {:target-eid :target-type :valid?} where :valid? is true iff the
+  target exists AND the type constraint passes for `kind`.  The
+  target is resolved by `report-eid-by-mid`."
   [db kind report-eid source-type target-mid]
   (let [target-eid  (report-eid-by-mid db target-mid)
         target-type (when target-eid
@@ -742,11 +741,8 @@
   "Pose / retract :related-to relations from a resolved commands map.
   Independent of report closure state; called from both `apply-lines!`
   (open path) and `try-unclosed!` (closed path).  Records failures
-  for unknown targets and self-loops.
-
-  Target mids resolve via `report-eid-by-mid` -- root or descendant --
-  so a mid pointing at any email in a report's thread reaches that
-  report (parity with threading)."
+  for unknown targets and self-loops.  Target mids resolve via
+  `report-eid-by-mid`."
   [conn report-eid resolved email-eid from-addr failure-ctx]
   (let [db        (d/db conn)
         to-pose   (set (:related-to-set resolved))
@@ -791,22 +787,22 @@
              (:rel/active? (d/pull db [:rel/active?] e))))
          (rel/paired-relation-ids kind from-eid to-eid))))
 
-;; closure-relation-rows: row schema consumed by `apply-lines!`.
-;;   :kind          relation kind to pose
-;;   :role          :current-as-from = current report is being closed
-;;                  (Superseded-by:, Duplicate-of:); :current-as-to =
-;;                  current report is the replacement (Supersedes:).
-;;                  :rel/from is always the report being closed.
-;;   :propagate     close-reason passed to propagate-patch-closure!
-;;   :propagate-tgt true => pass the replacement eid as `successor-eid`
-;;   :syntax        human-readable command name (failure logs)
-;;   :mid-key       key in `resolved` holding the target message-id
-;;   :unset-key     key in `resolved` holding the unset flag
-;;   :unset-mid-key key in `resolved` holding the unset's message-id
-
 (def ^:private closure-relation-rows
   "Specs for command-driven closure relations (Superseded-by /
-  Supersedes / Duplicate-of)."
+  Supersedes / Duplicate-of), consumed by `apply-lines!`.  Row keys:
+    :kind          -- relation kind to pose
+    :role          -- :current-as-from = current report is being closed
+                      (Superseded-by:, Duplicate-of:); :current-as-to =
+                      current report is the replacement (Supersedes:).
+                      :rel/from is always the report being closed.
+    :propagate     -- close-reason passed to
+                      `rel/propagate-patch-closure!`
+    :propagate-tgt -- true => pass the replacement eid as
+                      `successor-eid`
+    :syntax        -- human-readable command name (failure logs)
+    :mid-key       -- key in `resolved` holding the target message-id
+    :unset-key     -- key in `resolved` holding the unset flag
+    :unset-mid-key -- key in `resolved` holding the unset's message-id"
   [{:kind :supersedes :role :current-as-from
     :propagate :superseded :propagate-tgt true
     :syntax "Superseded-by"
@@ -830,7 +826,8 @@
   "Enrich `closure-relation-rows` with per-row decisions derived from
   `resolved` and current DB state.  Each row gains:
     :target-mid       -- string from `resolved`'s mid-key (or nil)
-    :resolved         -- {:target-eid :target-type :valid?} from `resolve-target`
+    :resolved         -- {:target-eid :target-type :valid?} from
+                         `resolve-target`
     :pose-from        -- eid that becomes :rel/from on the pose (= the
                          report being closed; either current or target
                          depending on role)
@@ -874,19 +871,19 @@
         closure-relation-rows))
 
 (defn- apply-closure-set-row!
-  "Process one valid closure-relation set command.  Steps:
-  1. Last-write-wins flip: if a relation of `kind` is active in the
-     reversed direction, retract its :supersedes pair (the :related-to
-     companion is symmetric and stays active -- the two reports remain
-     related either way) and reopen pose-to (which was the :rel/from
-     of the inverse, hence previously closed).
-  2. Replacement: retract any other active closure relation going out
-     of pose-from (a report has one superseder or duplicate target at
-     a time; a new pose on an already-closed report replaces it).  The
-     old :related-to companion stays active.
-  3. Close pose-from with the row's propagate close-reason.
-  4. Pose the new closure relation + :related-to companion.
-  5. Propagate the patch closure when pose-from is a patch."
+  "Process one valid closure-relation set command: close pose-from
+  with the row's :propagate close-reason, pose the relation and its
+  :related-to companion, propagate the patch closure when pose-from
+  is a patch.  Before that:
+  - Last-write-wins flip: if a relation of `kind` is active in the
+    reversed direction, retract that pair and reopen pose-to (the
+    :rel/from of the inverse, hence closed by it).  The :related-to
+    companion is symmetric and stays active -- the two reports
+    remain related either way.
+  - Replacement: retract any other active closure relation going out
+    of pose-from (a report has one superseder or duplicate target at
+    a time; a new pose on an already-closed report replaces it).  The
+    old :related-to companion stays active."
   [conn {:keys [kind target-mid pose-from pose-to
                 propagate propagate-tgt]}
    email-eid from-addr posed-at source-type]
@@ -957,7 +954,7 @@
                   source-type "vs target" (:target-type resolved))))))
 
 (defn apply-lines!
-  "Apply the colon-line commands `lines` to the report of `ctx`, the
+  "Apply the line commands `lines` to the report of `ctx`, the
   command context of `apply-commands!`: scope filter, attribute
   transaction, closure relations, failures, related-to."
   [{:keys [conn report-eid email-eid from-addr is-maintainer? failure-ctx source-cfg]}
@@ -991,15 +988,13 @@
         (apply-related-to! conn report-eid resolved email-eid from-addr failure-ctx)))))
 
 (defn- unpropagate-closure!
-  "Undo elsewhere what closing `report-eid` for `close-reason` had
-  propagated, when `Not closed.` (sent by `email-eid`) retracts a
-  closure the registry marks `:undo :reopen`: reopen the bugs/requests
-  it resolves and the upthread revisions it retired, as long as
-  `closer-eid`, its closing email, is still what closed them -- one
-  closed since by another email stays -- and retract the :supersedes
-  and :related-to that email posed on the revisions.  Credits moved by
-  a :canceled or :superseded closure are not restored.  Returns the
-  eids reopened."
+  "Undo what closing `report-eid` for `close-reason` had propagated,
+  when the registry marks that reason `:undo :reopen` and `Not closed.`
+  (sent by `email-eid`) retracts the closure.  Reopens the
+  bugs/requests it resolves and the upthread revisions it superseded,
+  but only those still closed by `closer-eid` (its closing email), and
+  retracts the :supersedes and :related-to that email posed on the
+  revisions.  Returns the eids reopened."
   [conn report-eid close-reason closer-eid email-eid]
   (when (and closer-eid
              (= :reopen (:undo (get patch-closure-effects close-reason))))
@@ -1024,12 +1019,14 @@
         reopened))))
 
 (defn- try-unclosed!
-  "If a closed report has a Not closed line, retract the closure (and
-  the relation if any).  `Not closed.` retracts whatever closure relation drove the closure, regardless of
-  mid, and undoes what a :resolved closure had propagated
-  (`unpropagate-closure!`).  Closure-relation commands (sets and
-  explicit unsets) go through `apply-lines!` on closed reports too --
-  see `apply-commands!`, whose command context `ctx` is."
+  "On a closed report, apply what may still act.  `Not closed.`
+  retracts the closure, whatever closure relation drove it (with its
+  :related-to companion, regardless of mid), and undoes what a
+  :resolved closure had propagated (`unpropagate-closure!`).
+  Related-to: lines apply as on an open report.  Closure-relation
+  commands (sets and explicit unsets) are routed to `apply-lines!` by
+  `apply-on-closed!`.  `ctx` is the command context of
+  `apply-commands!`."
   [{:keys [conn report-eid email-eid from-addr is-maintainer? failure-ctx]} lines]
   (let [db          (d/db conn)
         permitted   (filter-permitted-lines
@@ -1054,9 +1051,6 @@
           (d/transact! conn attr-tx)
           (unpropagate-closure! conn report-eid (:report/close-reason current)
                                 (ref-eid (:report/closed current)) email-eid))
-        ;; Retract whatever closure relation drove the closure (the
-        ;; supersede/duplicate pose also added a :related-to audit
-        ;; link; clear it so undo restores the prior state).
         (doseq [kind closure-kinds
                 :let [targets (rel/active-targets db report-eid kind)]
                 :when (seq targets)]
@@ -1066,20 +1060,18 @@
         (log/info (str "Commands: not closed (by " from-addr ")"))))))
 
 (defn- describe-denied-word
-  "Short, human-readable form of a bareword refused by scope -- always
-  the canonical English command word (\"Closed.\", \"Acked.\", ...)
-  derived from the command id.  Source-level word overrides aren't
-  reflected: the goal is a stable label in failure logs, not a
-  round-trip of the user's exact input."
+  "Canonical command word (\"Closed.\", \"Acked.\", ...) of a bareword
+  refused by scope, whatever word the source configured: a stable
+  label for failure logs."
   [attr]
   (some-> (attr->word-cmd attr) :id name str/capitalize (str ".")))
 
 (defn partition-words-by-scope
-  "Pure decision behind `command-plan`'s barewords: split `word-result`
-  into {:allowed <word-map-or-nil> :denied [attr ...]} by each
-  bareword's effective scope.  :report/close-reason is no bareword:
-  it rides back onto a non-empty allowed map (build-word-tx only
-  consumes it when :report/closed is set)."
+  "Pure: the decision behind `command-plan`'s barewords.  Splits
+  `word-result` into {:allowed <word-map-or-nil> :denied [attr ...]}
+  by each bareword's effective scope.  :report/close-reason is no
+  bareword: it rides back onto a non-empty allowed map
+  (`build-word-tx` only consumes it when :report/closed is set)."
   [word-result overrides is-maintainer?]
   (let [{allowed true denied false}
         (group-by (fn [[attr _]]
@@ -1108,24 +1100,22 @@
                               :audience :maintainers
                               :command  (describe-denied-word attr))))))
 
-;; Carrier-eligible commands: when a mail simultaneously creates a new
-;; report AND carries one of these annotations, the annotation applies
-;; to the new report rather than the thread parent.  The set is
-;; restricted to relation annotations naming an explicit external mid
-;; (Supersedes:, Related-to:): on a brand-new report there is nothing
-;; to undo (no :unsupersedes), no one opens a fresh report to declare
-;; it superseded (:superseded-by) or a duplicate (:duplicate-of), and
-;; non-relation annotations (urgent/important/topic/...) almost always
-;; target the thread, not the new report.
-
 (def carrier-eligible-ids
-  "Command ids that carry to a new report instead of the thread parent."
+  "Command ids that carry to a new report instead of the thread
+  parent, when an email both creates a report and replies in a
+  report's thread.  Only the relation annotations naming an explicit
+  external mid (Supersedes:, Related-to:): on a brand-new report there
+  is nothing to undo (no :unsupersedes), no one opens a fresh report
+  to declare it superseded (:superseded-by) or a duplicate
+  (:duplicate-of), and the other annotations
+  (urgent/important/topic/...) almost always target the thread, not
+  the new report."
   #{:supersedes :related-to})
 
 (def ^:private closure-command-ids
   "Ids of the closure-relation commands (sets and unsets).  They work
   on closed reports too -- a new closure replaces the previous one --
-  so `apply-commands!` routes them through the regular `apply-lines!`
+  so `apply-on-closed!` routes them through the regular `apply-lines!`
   path while the rest of a closed report's lines go to `try-unclosed!`."
   #{:superseded-by :unsuperseded-by
     :supersedes    :unsupersedes
@@ -1153,7 +1143,7 @@
     :denied  -- the typed barewords refused by scope, to record as
                 failures (an implicit one never is: the user did not
                 type it)
-    :lines   -- the colon-line commands, after `line-filter`, minus a
+    :lines   -- the line commands, after `line-filter`, minus a
                 reporter's `Acked-by:` of themselves
     :vote    -- the vote of an open request, when any.
 
@@ -1161,18 +1151,17 @@
     nil            -- process every command.
     :annotations   -- ONLY the commands of :kind :annotation in the
                       registry (no trigger, vote or implicit ack/own):
-                      a mail opening a report outside any report's
+                      an email opening a report outside any report's
                       thread annotates its own report, but a state
-                      change never acts on the mail carrying it.
+                      change never acts on the email carrying it.
     :carrier-only  -- ONLY `carrier-eligible-ids` lines (no words,
-                      votes, implicit ack/own): the report-creating
-                      reply applies Supersedes:/Related-to: to its own
-                      report, the rest goes to the thread parent.
+                      votes, implicit ack/own), for the new report of
+                      a report-creating reply.
     :no-carrier    -- everything EXCEPT carrier lines (the matching
                       thread-parent call; avoids double application).
     :no-cross-refs -- everything EXCEPT `cross-ref-line-ids`
                       (cover-letter broadcast to a patch series;
-                      closure relations still go through)."
+                      Superseded-by:/Duplicate-of: still go through)."
   [report report-type email source-cfg is-maintainer? line-filter]
   (let [carrier-only?  (= :carrier-only line-filter)
         annotations?   (= :annotations line-filter)

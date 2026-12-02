@@ -5,10 +5,10 @@
 * Introduction
 
 /BONE/ is an email-driven report tracker.  A /report/ is an email that
-BONE classifies by its subject label (bug, patch, feature request,
-announcement); later emails in the thread update its state through a
-small fixed vocabulary of commands.  BONE exposes the data as an
-HTML site and JSON, Org and RSS feeds.
+BONE classifies by its subject label (bug, patch, request,
+announcement, release or change); later emails in the thread update
+its state through a small fixed vocabulary of commands.  BONE
+exposes the data as an HTML site and JSON, Org and RSS feeds.
 
 * Example
 
@@ -92,20 +92,20 @@ A /command/ is a case-sensitive keyword starting a line: in a reply,
 
 - A *trigger* changes a report's state -- open/closed, acked, owned,
   superseded, duplicate -- and only acts on the closest parent report,
-  never on the mail carrying it (=Acked= in a new bug does not confirm
-  it).  Examples: =Closed.=, =Acked.=, =Owned-by:=, =Superseded-by:=,
+  never on the email carrying it (=Acked= in a new bug does not
+  confirm it).  Examples: =Closed.=, =Acked.=, =Owned-by:=, =Superseded-by:=,
   =Duplicate-of:=.
 - An *annotation* sets or unsets a property -- urgency, importance,
   topic, deadline, expiry -- or poses a relation from the report
-  itself.  It applies to the carrying mail when that mail opens a new
-  report (=Urgent.= in a new bug raises its priority), otherwise to
-  the closest parent report.  Examples: =Urgent.=, =Important.=,
+  itself.  It applies to the carrying email when that email opens a
+  new report (=Urgent.= in a new bug raises its priority), otherwise
+  to the closest parent report.  Examples: =Urgent.=, =Important.=,
   =Topics:=, =Deadline:=, =Related-to:=, and =Supersedes:= (which also
   closes the report it names).  When a reply inside a report's thread
   opens a new report, only its relations (=Supersedes:=, =Related-to:=)
   go to the new report; its other commands still update the parent.
 
-A mail without sender address carries no command.
+An email without sender address carries no command.
 
 See the [[#all-commands][complete list of commands]].
 
@@ -167,10 +167,10 @@ with other characters this way.  =No topics.= removes all topics.
 : Deadline: 2026-03-10.
 
 The value is an ISO date (=yyyy-MM-dd=) or a duration (=2d=, =3w=,
-=1m=, =1y=) counted from the sending day (=2d= sent June 1 => June 3);
-trailing punctuation is optional.  BONE shows the deadline in JSON, as
-an Org =DEADLINE:= line, and in notification emails.  =No deadline.=
-removes it.
+=1m=, =1y=, or a sum like =1m 2w=) counted from the sending day (=2d=
+sent June 1 => June 3); trailing punctuation is optional.  BONE shows
+the deadline in JSON, as an Org =DEADLINE:= line, and in notification
+emails.  =No deadline.= removes it.
 
 ** Setting an expiry date
 
@@ -180,8 +180,10 @@ A per-report /expiry date/ schedules automatic closing:
 : Expiry: 30d.
 
 =Expiry:= takes the same values as =Deadline:=; BONE closes the report
-once that day is over (UTC).  The expiry date appears in JSON as
-=:expiry=, as an Org =:EXPIRY:= property, and as a date-column tooltip
+once that day is over (UTC).  An explicit expiry date replaces the
+source-level expiry rules for that report: a distant one shields it
+from expiry by inactivity.  The expiry date appears in JSON as
+=expiry=, as an Org =:EXPIRY:= property, and as a date-column tooltip
 in the HTML index.  =No expiry.= removes it.  To expire reports at
 their deadline, use =:inactive-after :deadline= in the source-level
 expiry rules (see [[#report-expiry][report expiry]]).
@@ -220,7 +222,7 @@ In the old report's thread, write:
 
 : Superseded-by: <new-message-id@example.com>
 
-In the new report's thread (reply or opening mail), write:
+In the new report's thread (reply or opening email), write:
 
 : Supersedes: <old-message-id@example.com>
 
@@ -242,7 +244,7 @@ thread).
 
 A new patch report automatically supersedes an earlier open patch
 report in its thread with the same base subject (ignoring =Re:=/=Fwd:=,
-=[TAG]= brackets, parenthesized version markers, case and
+bracketed prefixes, parenthesized version markers, case and
 punctuation), covering re-sent unversioned patches:
 
 #+begin_example
@@ -259,10 +261,8 @@ patches (=[PATCH v2]=) match on version and topic instead; see
 ** Sending a patch for a bug or request
 
 A =.patch= or =.diff= reply to an open bug or request links the patch
-to it and credits you =Acked= and =Owned= on it.  Applying the patch
-then closes the bug or request too; cancelling or superseding it
-retracts or transfers these credits.  See [[#resolving-a-bug-or-request-with-a-patch][Resolving a bug or request with a patch]]
-for the full rules.
+to it, and closing the patch then acts on the bug or request: see
+[[#resolving-a-bug-or-request-with-a-patch][Resolving a bug or request with a patch]].
 
 ** Marking a report as a duplicate
 
@@ -282,7 +282,7 @@ with =Not related-to:=.
 
 ** Voting on requests
 
-Requests (=[POLL]=, =[TODO]= and aliases) accept votes in replies:
+Requests (=[POLL]= or =[TODO]=) accept votes in replies:
 
 - =+1= or =1+= -- positive;
 - =-1= or =1-= -- negative;
@@ -312,7 +312,7 @@ content, BONE stores the calendar data with the report and exports:
   =events/announcements.ics= (all), =events/announcements-open.ics=
   and =events/announcements-closed.ics=.
 - =events.json=, =events.org=, =events.xml= (open announcements with ICS
-  content) and =events-closed.*= (closed ones).
+  content) and =events-closed.json=, =events-closed.org= (closed ones).
 
 =[ANN event]= sets the topic to "event" for filtering, but BONE
 includes any announcement with ICS content whatever its topic.
@@ -321,8 +321,8 @@ includes any announcement with ICS content whatever its topic.
 
 Report commands need no permission (see [[#commands][Commands]]).  Maintainer
 status only matters for the report types listed in =:restricted-types=
-(announcements, releases and changes by default) and for the commands
-a =:scope= override reserves to maintainers.
+(see [[#report-types][Report types]]) and for the commands a =:scope= override
+reserves to maintainers.
 
 Maintainers are configuration: the =:maintainers= vector of the source
 in =config.edn=.  To add or remove one, edit the vector; BONE re-reads
@@ -334,15 +334,15 @@ When the list changed over time, declare [[#source-periods][source periods]]: BO
 each email against the maintainers of its date, so a fresh deployment
 replays past emails with the maintainers of their time.
 
-State-changing actions must go through the source's public channel --
-mailing list or alias -- so every BONE instance on the same source
-sees the same state.
+BONE ignores the commands of an email that did not reach the source's
+public channel -- mailing list or alias -- so every BONE instance on
+the same source sees the same state.
 
 * Report types
 
 BONE detects a report's type from its subject label:
 
-| Tag                              | Type         |
+| Label                            | Type         |
 |----------------------------------+--------------|
 | =[BUG <topic>]=                    | bug          |
 | =[PATCH <topic> <version> <n/m>]=  | patch        |
@@ -418,9 +418,9 @@ order is per source > global > built-in.
 [[#updating-reports][Updating reports]] defines commands, triggers and annotations; this
 chapter is the reference.
 
-Colon-prefixed commands (=Topics:=, =Deadline:=, =Expiry:=, =Acked-by:=,
-=Owned-by:=, =Closed-by:=, =Superseded-by:=, =Supersedes:=,
-=Duplicate-of:=, =Related-to:=) need whitespace after the colon:
+Commands taking a value after a colon (=Topics:=, =Deadline:=,
+=Expiry:=, =Acked-by:=, =Owned-by:=, =Closed-by:=, =Superseded-by:=,
+=Supersedes:=, =Duplicate-of:=, =Related-to:=) need whitespace after it:
 =Topics: parser= works, but BONE silently ignores =Topics:parser=.
 
 ** Status commands
@@ -434,19 +434,21 @@ Colon-prefixed commands (=Topics:=, =Deadline:=, =Expiry:=, =Acked-by:=,
 | =Resolved= =Applied= =Fixed= =Closed= =Completed= | closed (resolved) |
 
 A report's status combines three states, which BONE also expresses as
-a number:
+a number, the sum of the values below:
 
 - =:acked= :: someone took the next sensible action -- confirmed a bug,
   reviewed a patch, approved a request.
 - =:owned= :: someone claimed the report.
 - =:closed= :: the report is resolved, canceled, or expired.
 
-| (un)acked  | (0)1 |
-| (un)owned  | (0)2 |
-| (un)closed | (4)0 |
+| State | Value |
+|-------+-------|
+| acked | 1     |
+| owned | 2     |
+| open  | 4     |
 
 For example, an acked, unowned and open report has status
-=1+0+4 = 5=.
+=1+0+4 = 5=; a closed report scores at most 3.
 
 You can ack or own only bugs, patches and requests; you can still mark
 announcements, releases and changes urgent or important, and close
@@ -459,12 +461,14 @@ them.
 | =Urgent.=         | Mark as urgent    |
 | =Important.=      | Mark as important |
 
-=Urgent= and =Important= need punctuation (=.= =,= =;= =:= =?= =!=)
-or end of line after them; BONE rejects a bare space.  BONE expresses
-priority as a number:
+=Urgent= and =Important= need punctuation or end of line after them:
+BONE rejects a bare space, these words being too common in prose.
+BONE expresses priority as a number, the sum of the values below:
 
-| (un)important | (0)1 |
-| (un)urgent    | (0)2 |
+| Mark      | Value |
+|-----------+-------|
+| important | 1     |
+| urgent    | 2     |
 
 For example, an important and urgent report has priority =1+2 = 3=.
 
@@ -486,10 +490,8 @@ Put several keywords in one email, one per line:
 
 Some updates propagate through threads and series:
 
-- Closing a patch with =Applied.= or =Fixed.= also closes its parent
-  bug or request (reason =:resolved=); cancelling or superseding the
-  patch retracts or transfers the credit it earned there.  See [[#resolving-a-bug-or-request-with-a-patch][Resolving a bug or
-  request with a patch]].
+- Closing a patch acts on the bug or request it resolves.  See
+  [[#resolving-a-bug-or-request-with-a-patch][Resolving a bug or request with a patch]].
 - Commands to a series' cover letter apply to every patch (except
   cross-references).  See [[#cover-letter-commands][Cover letter commands]].
 - A reply carrying a new patch supersedes the previous patch report
@@ -516,7 +518,7 @@ bug or request it resolves, by close reason:
 The rules behind the table:
 
 - Only the credits the closed patch earned move: an =Acked= or =Owned=
-  set by that patch's own mail, whether implicit or written there.  A
+  set by that patch's own email, whether implicit or written there.  A
   credit earned by another patch resolving the same report, or set
   from a discussion reply, stays.
 - Undo follows the closure.  =Not closed.= on an applied patch reopens
@@ -531,10 +533,7 @@ The rules behind the table:
 - =:patch-triggers? false= on a source disables the implicit credit
   and the whole =:resolved= row, upthread supersession included; the
   =:canceled= and =:superseded= rows still apply to credits written in
-  a patch's own mail.
-
-The same table lives in the code, as =patch-closure-effects= in
-=bone.commands.registry=.
+  a patch's own email.
 
 ** All commands
 
@@ -543,14 +542,14 @@ overrides in =config.edn= can restrict them to =:maintainer=.
 
 *** The six patterns
 
-| Shape                   | Meaning                    | Example                                 |
-|-------------------------+----------------------------+-----------------------------------------|
-| =X.=                      | set a state                | =Acked.=, =Closed.=, =Urgent.=                |
-| =Not X.=                  | retract a state            | =Not acked.=, =Not urgent.=                 |
-| =X: <value>=              | set an annotation          | =Topics: parser=, =Deadline: 30d=           |
-| =No X.=                   | clear an annotation        | =No deadline.=, =No topics.=                |
-| =X-by: <addr>=            | credit the update to X     | =Acked-by: a@x=, =Closed-by: a@x=           |
-| =X: <mid>= / =Not X: <mid>= | pose or retract a relation | =Superseded-by: <m@x>=, =Related-to: <m@x>= |
+| Shape                         | Meaning                    | Example                                 |
+|-------------------------------+----------------------------+-----------------------------------------|
+| =X.=                            | set a state                | =Acked.=, =Closed.=, =Urgent.=                |
+| =Not X.=                        | retract a state            | =Not acked.=, =Not urgent.=                 |
+| =X: <value>=                    | set an annotation          | =Topics: parser=, =Deadline: 30d=           |
+| =No X.=                         | clear an annotation        | =No deadline.=, =No topics.=                |
+| =X-by: <addr>=                  | credit the update to X     | =Acked-by: a@x=, =Closed-by: a@x=           |
+| =X: <msg-id>= / =Not X: <msg-id>= | pose or retract a relation | =Superseded-by: <m@x>=, =Related-to: <m@x>= |
 
 "Not" negates a state; "No" removes a property (deadline, expiry,
 topics).  Every word setting acked, owned, urgent or important --
@@ -563,69 +562,64 @@ reopening form.
 This table lists triggers in the order they typically appear in a
 report's life:
 
-| ID                 | Syntax / Words                              | Permission | Report types        |
-|--------------------+---------------------------------------------+------------+---------------------|
-| =:acked=             | =Acked=, =Confirmed=, =Approved=                  | any user   | bug, patch, request |
-| =:acked-by=          | =Acked-by: addr@host=, =Reviewed-by: addr@host= | any user   | bug, patch, request |
-| =:unacked=           | =Not acked=, =Not confirmed=, =Not approved=      | any user   | bug, patch, request |
-| =:owned=             | =Owned=                                       | any user   | bug, patch, request |
-| =:owned-by=          | =Owned-by: addr@host=                         | any user   | bug, patch, request |
-| =:unowned=           | =Not owned=                                   | any user   | bug, patch, request |
-| =:closed= (resolved) | =Closed=, =Resolved=, =Applied=, =Fixed=, =Completed= | any user   | all                 |
-| =:closed= (canceled) | =Canceled=, =Cancelled=                         | any user   | all                 |
-| =:closed= (expired)  | =Expired=                                     | any user   | all                 |
-| =:closed-by=         | =Closed-by: addr@host=                        | any user   | all                 |
-| =:unclosed=          | =Not closed=                                  | any user   | all                 |
-| vote up            | =+1= or =1+=                                    | any user   | request             |
-| vote down          | =-1= or =1-=                                    | any user   | request             |
-| vote null          | =+0= / =0+= / =-0= / =0-=                           | any user   | request             |
-| =:superseded-by=     | =Superseded-by: <msg-id>=                     | any user   | bug, patch, request |
-| =:unsuperseded-by=   | =Not superseded-by: <msg-id>=                 | any user   | bug, patch, request |
-| =:duplicate-of=      | =Duplicate-of: <msg-id>=                      | any user   | bug, patch, request |
-| =:unduplicate-of=    | =Not duplicate-of: <msg-id>=                  | any user   | bug, patch, request |
+| ID                 | Syntax / Words                              | Report types        |
+|--------------------+---------------------------------------------+---------------------|
+| =:acked=             | =Acked=, =Confirmed=, =Approved=                  | bug, patch, request |
+| =:acked-by=          | =Acked-by: addr@host=, =Reviewed-by: addr@host= | bug, patch, request |
+| =:unacked=           | =Not acked=, =Not confirmed=, =Not approved=      | bug, patch, request |
+| =:owned=             | =Owned=                                       | bug, patch, request |
+| =:owned-by=          | =Owned-by: addr@host=                         | bug, patch, request |
+| =:unowned=           | =Not owned=                                   | bug, patch, request |
+| =:closed= (resolved) | =Closed=, =Resolved=, =Applied=, =Fixed=, =Completed= | all                 |
+| =:closed= (canceled) | =Canceled=, =Cancelled=                         | all                 |
+| =:closed= (expired)  | =Expired=                                     | all                 |
+| =:closed-by=         | =Closed-by: addr@host=                        | all                 |
+| =:unclosed=          | =Not closed=                                  | all                 |
+| vote up            | =+1= or =1+=                                    | request             |
+| vote down          | =-1= or =1-=                                    | request             |
+| vote null          | =+0= / =0+= / =-0= / =0-=                           | request             |
+| =:superseded-by=     | =Superseded-by: <msg-id>=                     | bug, patch, request |
+| =:unsuperseded-by=   | =Not superseded-by: <msg-id>=                 | bug, patch, request |
+| =:duplicate-of=      | =Duplicate-of: <msg-id>=                      | bug, patch, request |
+| =:unduplicate-of=    | =Not duplicate-of: <msg-id>=                  | bug, patch, request |
 
 *** Annotations
 
 **** Priority
 
-| ID           | Syntax / Words | Permission | Report types |
-|--------------+----------------+------------+--------------|
-| =:urgent=      | =Urgent.=        | any user   | all          |
-| =:unurgent=    | =Not urgent=     | any user   | all          |
-| =:important=   | =Important.=     | any user   | all          |
-| =:unimportant= | =Not important=  | any user   | all          |
+| ID           | Syntax / Words | Report types |
+|--------------+----------------+--------------|
+| =:urgent=      | =Urgent.=        | all          |
+| =:unurgent=    | =Not urgent=     | all          |
+| =:important=   | =Important.=     | all          |
+| =:unimportant= | =Not important=  | all          |
 
 **** Classification
 
-| ID       | Syntax / Words      | Permission | Report types |
-|----------+---------------------+------------+--------------|
-| =:topic=   | =Topics: [-]word ...= | any user   | all          |
-| =:untopic= | =No topics=           | any user   | all          |
+| ID       | Syntax / Words      | Report types |
+|----------+---------------------+--------------|
+| =:topic=   | =Topics: [-]word ...= | all          |
+| =:untopic= | =No topics=           | all          |
 
 **** Scheduling
 
-| ID          | Syntax / Words                        | Permission | Report types |
-|-------------+---------------------------------------+------------+--------------|
-| =:deadline=   | =Deadline: 2025-03-19= or =Deadline: 30d= | any user   | all          |
-| =:undeadline= | =No deadline=                           | any user   | all          |
-| =:expiry=     | =Expiry: 2025-06-15= or =Expiry: 30d=     | any user   | all          |
-| =:unexpiry=   | =No expiry=                             | any user   | all          |
+| ID          | Syntax / Words                        | Report types |
+|-------------+---------------------------------------+--------------|
+| =:deadline=   | =Deadline: 2026-03-19= or =Deadline: 30d= | all          |
+| =:undeadline= | =No deadline=                           | all          |
+| =:expiry=     | =Expiry: 2026-06-15= or =Expiry: 30d=     | all          |
+| =:unexpiry=   | =No expiry=                             | all          |
 
 **** Relations
 
-| ID            | Syntax / Words           | Permission | Report types        |
-|---------------+--------------------------+------------+---------------------|
-| =:supersedes=   | =Supersedes: <msg-id>=     | any user   | bug, patch, request |
-| =:unsupersedes= | =Not supersedes: <msg-id>= | any user   | bug, patch, request |
-| =:related-to=   | =Related-to: <msg-id>=     | any user   | all                 |
-| =:unrelated-to= | =Not related-to: <msg-id>= | any user   | all                 |
-
-Sent to a patch-series cover letter, these two relations stay on the
-cover (see [[#cover-letter-commands][Cover letter commands]]).
+| ID            | Syntax / Words           | Report types        |
+|---------------+--------------------------+---------------------|
+| =:supersedes=   | =Supersedes: <msg-id>=     | bug, patch, request |
+| =:unsupersedes= | =Not supersedes: <msg-id>= | bug, patch, request |
+| =:related-to=   | =Related-to: <msg-id>=     | all                 |
+| =:unrelated-to= | =Not related-to: <msg-id>= | all                 |
 
 * Exploring reports
-
-BONE exports HTML pages and JSON, Org and RSS feeds.
 
 ** Exported pages and feeds
 
@@ -642,7 +636,7 @@ BONE exports HTML pages and JSON, Org and RSS feeds.
 - =events/= and =events*.{json,org,xml}= -- calendar data of
   announcements (see [[#events-ics-calendar-support][Events]]).
 
-RSS feeds hold the 50 latest items; maintainer reports carry
+RSS feeds hold the 50 latest open reports; maintainer reports carry
 =<category>maintainer</category>= and =role:maintainer= in the
 description, for filtering.  HTML pages advertise their feeds,
 =all.xml= first, via =<link rel="alternate" type="application/rss+xml">=
@@ -653,7 +647,8 @@ Every export rewrites every file, then gives each file identical to
 the one already published its previous modification time, so that
 web clients do not download again what did not change.  A run is
 skipped when neither the database nor =config.edn= changed since the
-last export of the day; =--force= runs it anyway.  On stderr, one
+last export, provided that export ran the same day (UTC): the first
+run of a day always exports.  =--force= runs it anyway.  On stderr, one
 =bone: exported <sources>= line names the sources whose reports
 changed, for a cron mail.
 
@@ -782,12 +777,10 @@ Here is a minimal configuration, with one IMAP mailbox and one source:
             :maintainers ["lead@example.org"]}]}
 #+end_src
 
-=:mailboxes= is a /vector/ of maps, each with a unique =:name= (BONE
-uses it to key the watermark and prefix logs) and a =:type= (=:imap=
-or =:maildir=).  Optional sections default to
-=:db {:path "data/bone-db"}=, stderr logging at =:info=, and
-=:ingest {:fetch {:limit 50}}=; see =config.edn.example= for the
-annotated reference.
+=:mailboxes= is a /vector/ of maps, with the fields below.  Optional
+sections default to =:db {:path "data/bone-db"}=, stderr logging at
+=:info=, and =:ingest {:fetch {:limit 50}}=; see =config.edn.example=
+for the annotated reference.
 
 | Field         | Required     | Description                                  |
 |---------------+--------------+----------------------------------------------|
@@ -817,7 +810,6 @@ forms exclude each other.  The file form suits systemd's
 
 For Maildir, =:path= is the parent directory and =:folder= the
 subfolder (=""= when =:path= itself holds =cur/=, =new/=, =tmp/=).
-Watch mode uses filesystem events, not polling.
 
 #+begin_src edn
 {:mailboxes [{:name   "local"
@@ -840,10 +832,8 @@ your subscription or your IMAP account) and run =bb export=.
 =:to=, =:list-archive=, =:archive-format-string=, =:base-url=), project
 links (=:website=, =:contribute-url=) if set, and =:reports-files=
 (=all.json=, =all-open.json=, =all-closed.json=, per-type files like
-=patches-open.json=).  [[https://codeberg.org/bzg/gnaw][gnaw]] uses its =List-Id= as the stable key binding
-a published source to a mailbox path from its local config;
-=gnaw --add-source= offers only =:reports-files= when adding a tracker
-by base URL.
+=patches-open.json=).  [[https://codeberg.org/bzg/gnaw][gnaw]] reads this file to add a tracker by its
+base URL.
 
 *** Multiple mailboxes
 
@@ -867,14 +857,14 @@ plus a Maildir fed by [[https://codeberg.org/bzg/forge2mail][forge2mail]]:
   skipping any that fails to open or fetch; expiry and stale-pending
   flush run once at the end if at least one succeeded.
 - /Watch/ (=clj -M:run -- --watch=) runs one thread per mailbox with
-  its own reconnect/backoff; a shared atom runs the daily expire/flush
-  exactly once per 24 hours.
+  its own reconnect/backoff; the expire/flush pass runs once per 24
+  hours, for all of them.
 
 BONE keys watermarks (IMAP UIDs, Maildir baselines) by =:name= in
 Datalevin; sources are global, and BONE matches them by =List-Id= /
 =X-Original-To= / =Delivered-To= whatever the mailbox.  Renaming a
 mailbox orphans its watermark and restarts from the =:fetch= baseline;
-=clj -M:run -- --fresh= wipes the DB, orphans included.
+=clj -M:run -- --fresh= wipes the database, orphans included.
 
 BONE shallow-merges a per-mailbox =:ingest= map (=:fetch=,
 =:max-size=, =:max-attachment-size=) over the top-level one; the CLI
@@ -967,7 +957,7 @@ the first match wins.
 | =:base-url=              | Base URL serving this source's public directory (absolute RSS autodiscovery links)                |
 | =:website=               | Project website, linked from the source name in page titles and footer                            |
 | =:contribute-url=        | Contribution guide, target of the "Create new" button on the reports page                         |
-| =:post-address=          | Posting address shown on =docs.html= (mailbox sources fall back to =:to=)                             |
+| =:post-address=          | Posting address shown on =docs.html= (=:to= sources fall back to their address)                       |
 | =:labels=                | Label overrides ([[#customising-subject-labels][customising subject labels]])                                                      |
 | =:commands=              | Command overrides ([[#customising-commands][customising commands]])                                                          |
 | =:report-types=          | Restrict detected and exported types, e.g. =#{:bug :patch}=                                         |
@@ -976,7 +966,14 @@ the first match wins.
 | =:expiry=                | Auto-close rules per report type (see below)                                                      |
 | =:notifications=         | ={:enabled false}= silences this source's notifications (default: enabled)                          |
 | =:awaiting-delay=        | Duration before flagging "awaiting reply", e.g. ="14d"= (default: 14 days)                          |
+| =:command-syntax=        | =:loose= (default) or =:strict= ([[#syntax-mode-loose-vs-strict][Syntax mode]])                                                         |
+| =:patch-triggers?=       | =false= disables the patch effects on bugs and requests ([[#resolving-a-bug-or-request-with-a-patch][Resolving a bug or request with a patch]])   |
 | =:periods=               | Time-windowed overrides ([[#source-periods][Source periods]])                                                          |
+
+=:labels=, =:commands=, =:command-syntax=, =:report-types=,
+=:restricted-types=, =:export-formats=, =:expiry=, =:awaiting-delay=
+and =:patch-triggers?= can also sit at the top level of =config.edn=,
+as defaults for every source; the per-source value wins.
 
 =:archive-format-string= builds the link from an exported report to its
 email in the list archive: BONE replaces =%s= with the =Message-Id= of
@@ -1015,28 +1012,28 @@ When a source's vocabulary or maintainers changed over time, declare
 the history with =:periods=, a vector of time-windowed overrides.
 Each entry may set =:start= / =:end= (ISO =yyyy-MM-dd=) plus any of
 =:maintainers=, =:commands=, =:command-syntax=, =:labels=,
-=:restricted-types=; omitted fields inherit from the source level (the
-current state).  BONE resolves the effective config for each email
-from its date.
+=:restricted-types=, =:patch-triggers?=; omitted fields inherit from
+the source level (the current state).  BONE resolves the effective
+config for each email from its date.
 
 #+begin_src edn
 {:name "orgmode"
  :list "emacs-orgmode.gnu.org"
- :maintainers ["current-lead@example.org"]    ;; default + current era
+ :maintainers ["current-lead@example.org"]    ;; default + current period
  :periods
  [{:end "2020-01-01"
    :maintainers ["old-lead@example.org"]
    :commands    {:closed {:words ["Done" "Fixed"]}}}
   {:start "2020-01-01" :end "2024-01-01"
    :maintainers ["mid-lead@example.org" "co@example.org"]}
-  {:start "2024-01-01"                         ;; last era, no :end
+  {:start "2024-01-01"                         ;; last period, no :end
    :maintainers ["current-lead@example.org"]}]}
 #+end_src
 
 These rules apply:
 
-- Periods must be /contiguous/: =:end= of era /N/ equals =:start= of
-  era /N+1/.  Only the /first/ period may omit =:start= (unbounded
+- Periods must be /contiguous/: =:end= of period /N/ equals =:start= of
+  period /N+1/.  Only the /first/ period may omit =:start= (unbounded
   past), only the /last/ may omit =:end= (still active).
 - =bb test-config= rejects gaps, overlaps, non-ISO dates and a =:start=
   not strictly before =:end=.
@@ -1058,11 +1055,11 @@ rules you configure, with close reason "expired".  Each entry under
     regardless of activity;
   - =:deadline=: the report's deadline day is over (no deadline =>
     never expires).
-- =:max-status= (optional, 0--3) -- do not expire the report if its
+- =:max-status= (optional, 0-3) -- do not expire the report if its
   activity score is higher.  The score counts only acked and owned
   (candidates are always open): 0 unacked and unowned, 1 acked, 2
   owned, 3 both.
-- =:max-priority= (optional, 0--3) -- do not expire the report if its
+- =:max-priority= (optional, 0-3) -- do not expire the report if its
   priority is higher.
 
 A report expires only when *all* conditions hold.
@@ -1160,9 +1157,9 @@ In operation:
   concern, for the digest and =bb maintenance --failures=.  A failure
   whose email predates the database itself is never mailed: a
   =--fresh= rebuild replays every refusal of the past without
-  notifying anyone again.  Maintainers see all failures with
-  =:audience :maintainers= in their digest; the failing command's
-  author sees only their own.
+  notifying anyone again.  The author of a failed command sees it in
+  their own digest, if subscribed; a command refused for lack of
+  permission shows in the digest of every subscriber of the source.
 
 ** HTML theme
 
@@ -1177,14 +1174,6 @@ theme of the HTML pages.  BONE resolves the value in this order:
    own overlay from jsDelivr.
 
 ="none"= disables theming.
-
-#+begin_src shell
-bb export --html-theme org                             # pico-themes name
-bb export --html-theme https://example.com/custom.css  # external URL
-bb export --html-theme file:///home/user/my-theme.css  # local file
-bb export --html-theme themes/custom.css               # relative path
-bb export --html-theme none                            # no theme
-#+end_src
 
 ** Logging
 
@@ -1209,8 +1198,9 @@ Log rotation is automatic.  Email alerts require SMTP configuration.
   =systemctl [--user] daemon-reload && systemctl [--user] enable --now bone=.
 
 - *Batch mode under cron* :: =clj -M:run= connects, fetches mail since
-  the watermark, digests, expires, and exits.  Chain =bb export= and
-  =bb notify= after it; see =docs/deploy/crontab.example=.
+  the watermark, digests, expires, and exits.  Chain =bb export= after
+  it and schedule =bb notify= apart, at the pace you want digests
+  sent; see =docs/deploy/crontab.example=.
 
 Either mode can run from an uberjar to avoid Clojure startup cost; see
 Quick start in =README.org=.
@@ -1263,32 +1253,22 @@ You can set it globally or per source (per-source wins):
 :command-syntax :strict
 #+end_src
 
-If the syntax mode changed over time, declare it per era in =:periods=
+If the syntax mode changed over time, declare it per period in =:periods=
 (see [[#source-periods][Source periods]]).
 
 ** Maintenance
 
 =bb maintenance= reports and prunes orphan emails -- emails no report
-references and no maintainer sent.  Stop the daemon before running
-it.
-
-#+begin_src shell
-bb maintenance                  # dry run, show orphan counts
-bb maintenance --delete         # actually delete orphan emails
-bb maintenance --verbose        # list individual orphan message-ids
-bb maintenance --failures       # list recent command failures recorded
-                                # for maintainers (denied actions, bad
-                                # syntax, etc.)
-bb maintenance --retention 6m   # override default orphan retention
-                                # (90 days). Accepts "30d", "6m", "1y"
-                                # or an ISO date.
-bb maintenance -n my-source     # scope to a single source
-#+end_src
+references and no maintainer sent.  It is a dry run showing the orphan
+counts unless you pass =--delete=; stop the daemon before deleting.
+=--failures= lists instead the command failures recorded in the
+database (denied actions, bad syntax, etc.).  [[#cli-reference][CLI reference]] lists the
+flags.
 
 ** Rebuilding history
 
 To apply edited [[#source-periods][periods]], or any config change, retroactively, wipe
-the DB and replay:
+the database and replay:
 
 #+begin_src shell
 clj -M:run -- --fresh   # interactive confirm, then full replay
@@ -1304,7 +1284,7 @@ The daemon runs on the JVM: =clj -M:run -- <options>=, or
 | (none)      | Batch: fetch since the watermark, digest, expire, exit                |
 | =--watch=     | Stay running on IMAP IDLE or Maildir filesystem events                |
 | =--fetch <V>= | Override the fetch window: count, duration or date ([[#tuning-ingestion][Tuning ingestion]]) |
-| =--fresh=     | Wipe the DB and replay, after confirmation ([[#rebuilding-history][Rebuilding history]])       |
+| =--fresh=     | Wipe the database and replay, if confirmed ([[#rebuilding-history][Rebuilding history]])       |
 | =-c <path>=   | Config file (default: =BONE_CONFIG=, then =./config.edn=)                 |
 
 Export, notification and maintenance tasks run through [[https://babashka.org/][Babashka]]:
@@ -1338,13 +1318,16 @@ Export, notification and maintenance tasks run through [[https://babashka.org/][
 | maintenance | =--delete=                | Delete the orphan emails (default: dry run)            |
 |             | =--verbose=               | List individual orphan message-ids                     |
 |             | =--failures=              | List recent command failures                           |
-|             | =--retention <D>=         | Orphan retention (default: 90 days)                    |
+|             | =--retention <D>=         | Orphan retention, duration or ISO date (default: 90d)  |
 |             | =-n <source>=             | Restrict to one source                                 |
 | test-smtp   | =--send=                  | Actually send a test email                             |
 |             | =--to <addr>=             | Recipient (default: lead maintainer, first source)     |
 
 Durations take the forms =Nd=, =Nw=, =Nm=, =Ny=
 (=--closed-retention 1y= keeps reports closed in the last 12 months).
+The columns of =--html-columns= are =type=, =priority=, =due=, =flags=,
+=replies=, =owner=, =author=, =subject= and =date=; their order is
+fixed.
 
 * Appendix 1: workflow examples
 
@@ -1377,7 +1360,7 @@ for changes:
 : 
 : The naming is confusing, can you rename foo to bar?
 
-Carol resubmits as v2:
+Carol resubmits as v2 (cover letter shown, its two patches follow):
 
 : From: carol@dev.org
 : Subject: [PATCH parser v2 0/2] Refactor tokenizer

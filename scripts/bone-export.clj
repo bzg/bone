@@ -6,21 +6,29 @@
 ;;   public/<source-name>/index.html
 ;;   public/<source-name>/data.html
 ;;   public/<source-name>/docs.html
-;;   public/<source-name>/reports/all.json
-;;   public/<source-name>/reports/all.xml
-;;   public/<source-name>/reports/all.org
-;;   public/<source-name>/reports/bugs.json  (etc.)
+;;   public/<source-name>/reports/meta.json    (per-source manifest)
+;;   public/<source-name>/reports/config.edn   (reproducible config)
 ;;   public/<source-name>/reports/stats.json
+;;   public/<source-name>/reports/votes.json
+;;   public/<source-name>/reports/all.{json,org,xml}
+;;   public/<source-name>/reports/all-open.{json,org,xml}
+;;   public/<source-name>/reports/all-closed.{json,org}
+;;   public/<source-name>/reports/bugs.{json,org,xml}  (etc., per type)
+;;   public/<source-name>/reports/bugs-open.{json,org,xml}
+;;   public/<source-name>/reports/bugs-closed.{json,org}
+;;   public/<source-name>/reports/events.{json,org,xml}
+;;   public/<source-name>/reports/events-closed.{json,org}
 ;;   public/<source-name>/events/<mid-hash>/<file>.ics
 ;;   public/<source-name>/events/announcements.ics
 ;;   public/<source-name>/events/announcements-open.ics
 ;;   public/<source-name>/events/announcements-closed.ics
-;;   public/<source-name>/reports/events.json
-;;   public/<source-name>/reports/events.org
-;;   public/<source-name>/reports/events-closed.json
-;;   public/<source-name>/reports/events-closed.org
 ;;   public/<source-name>/text/<mid-hash>/<file>
 ;;   public/<source-name>/patches/<mid-hash>/<file>
+;;
+;; The json/org/xml files follow the source's :export-formats, except
+;; all-open.json and all-closed.json, always written.  The RSS (.xml)
+;; feeds hold open reports only: no closed feed is written.  Per-type,
+;; events, votes and feed files with nothing to hold are not written.
 ;;
 ;; Usage:
 ;;   bb export               -- export everything (skip if nothing changed)
@@ -37,8 +45,10 @@
 ;;             --html-columns <cols> --html-columns-sort <col>
 ;;                           -- HTML pages: theme, pagination, columns
 ;;
-;; Environment / defaults:
-;;   BONE_DB -- path to db (default: ./data/bone-db)
+;; Environment:
+;;   BONE_CONFIG -- config file (default: ./config.edn)
+;;   BONE_DB     -- db path when the config has no :db {:path ...}
+;;                  (default: ./data/bone-db)
 
 (ns bone-export
   (:require [cheshire.core :as json]
@@ -201,8 +211,7 @@
         (throw e)))))
 
 ;; ---------------------------------------------------------------------------
-;; --closed-retention: resolve a date or duration to a cutoff java.util.Date.
-;; Reports closed before that date are excluded from export.
+;; --closed-retention and --topics-filter
 ;; ---------------------------------------------------------------------------
 
 (defn- drop-old-closed
@@ -319,12 +328,12 @@
 
 (defn- build-maintainers
   "Current maintainers per source, from the config.
-   Returns source-name -> #{maintainer-emails}."
+  Returns source-name => #{maintainer-emails}."
   [source-map]
   (update-vals source-map (comp set periods/current-maintainers)))
 
 (defn- build-author-names
-  "Build a {lowercased-addr -> latest-known author-name} map by scanning
+  "Build a {lowercased-addr => latest-known author-name} map by scanning
   all emails.  Used to display role-bearing addresses (owner, etc.) by
   display name in exports rather than as bare email local-parts."
   [db]
@@ -345,7 +354,7 @@
     (update-vals latest first)))
 
 ;; ---------------------------------------------------------------------------
-;; Report -> map
+;; Report => map
 ;; ---------------------------------------------------------------------------
 
 ;; Defined with the export context below; declared here because the
@@ -389,10 +398,10 @@
    [:report/important-address :important]])
 
 (def ^:private proxy-address-pairs
-  "Triplets [ref-attr address-key proxy-key] for extracting the maintainer
+  "Rows [ref-attr address-key proxy-key] for extracting the maintainer
   author-address.  The proxy key is only emitted when it differs from the
-  corresponding address key (i.e. a `-by` directive pointed the attribute
-  at someone other than the pose email's sender)."
+  corresponding address key (i.e. a `-by` command pointed the attribute
+  at someone other than the sender of the email carrying it)."
   [[:report/acked     :acked     :acked-proxy]
    [:report/owned     :owned     :owned-proxy]
    [:report/closed    :closed    :closed-proxy]
@@ -505,9 +514,8 @@
                                (:attachment/data %))
                          (:email/attachments att-email))]
     (if (seq ics-atts)
-      ;; Attachments are published essentially as-is; only line endings are
-      ;; normalized to CRLF (RFC 5545 requires it) so per-report files and
-      ;; the combined calendars agree on EOLs.
+      ;; RFC 5545 requires CRLF; per-report files and the combined
+      ;; calendars thus agree on EOLs.
       (mapv (fn [att] {:basename (attachment-basename att)
                        :content  (normalize-ics-eol (:attachment/data att))})
             ics-atts)
@@ -543,10 +551,10 @@
 ;; ---------------------------------------------------------------------------
 
 (def ^:dynamic ^:private *export-ctx*
-  "Export context: {:db <datalevin-db> :votes {eid -> [vote-maps]}
-  :config <config> :author-names {lc-addr -> display-name}
-  :report-cache (atom {eid -> exported-map})
-  :headers-cache (atom {headers-edn-string -> parsed-pairs})}"
+  "Export context: {:db <datalevin-db> :votes {eid => [vote-maps]}
+  :config <config> :author-names {lc-addr => display-name}
+  :report-cache (atom {eid => exported-map})
+  :headers-cache (atom {headers-edn-string => parsed-pairs})}"
   {:db nil :votes {} :config nil :author-names {}
    :report-cache (atom {}) :headers-cache (atom {})})
 
@@ -555,14 +563,9 @@
    :votes        votes
    :config       config
    :author-names (merge (build-author-names db) (load-mailmap))
-   ;; report->map is pure given the (stable) context, yet every output
-   ;; file re-maps its slice -- a closed patch is mapped for all.json,
-   ;; all.org, patches.json, patches.org, all-closed.*, patches-closed.*
-   ;; etc.  Cache by eid so each report is mapped exactly once per run.
+   ;; See map-reports.
    :report-cache  (atom {})
-   ;; headers-edn is a ~5KB EDN string per email; parsing it dominates
-   ;; the mapping pass (archived-at + raw-message-id, plus relation
-   ;; references to the same email).  Cache the parse by string content.
+   ;; See get-header-cached.
    :headers-cache (atom {})})
 
 (defn- ctx-db [] (:db *export-ctx*))
@@ -589,10 +592,7 @@
 
 (defn- awaiting-reply?
   "True when a report is open, last activity was by a maintainer,
-  the OP is not a maintainer, and the configured delay has elapsed.
-  When the OP is themselves a maintainer, \"awaiting reply\" makes no
-  semantic sense -- we are not waiting for a maintainer to answer their
-  own thread."
+  the OP is not a maintainer, and the configured delay has elapsed."
   [report source-name source-map maintainers-map]
   (when (and (not (:report/closed report))
              (:report/last-activity report)
@@ -620,12 +620,9 @@
           (>= elapsed-days delay-days))))))
 
 (def ^:private export-rel-key
-  "Public names for relation kinds.  The supersedes pair is stored from
-  the closed report's side (closure-relation-rows: :rel/from = the
-  report being closed, :rel/kind :supersedes), so read literally the
-  closed report would export \"supersedes\" and its replacement
-  \"superseded-by\" -- backwards for any reader.  Flip the pair at the
-  export boundary; :resolves and :duplicates already read correctly."
+  "Public names for relation kinds.  :supersedes is stored on the
+  closed report's side (see bone.commands/closure-relation-rows), so
+  the pair is swapped on export; the other kinds read correctly."
   {:supersedes    :superseded-by
    :superseded-by :supersedes})
 
@@ -637,7 +634,7 @@
   [report source-map]
   (let [self-eid        (:db/id report)
         ;; Go through archive-url so linked reports get the same
-        ;; treatment as the report itself: https-only validation of the
+        ;; treatment as the report itself: http(s)-only validation of the
         ;; sender-controlled Archived-At header and :archive-format-string
         ;; substitution, keyed on the linked report's own source.
         archive         (fn [other-r]
@@ -763,10 +760,6 @@
       (:website cfg)        (assoc :website        (:website cfg))
       (:contribute-url cfg) (assoc :contribute-url (:contribute-url cfg)))))
 
-;; ---------------------------------------------------------------------------
-;; XML helpers
-;; ---------------------------------------------------------------------------
-
 (defn- xml-escape [s]
   (when s
     (-> s
@@ -809,7 +802,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn dump-json!
-  "Dump reports as JSON for a single source."
+  "Write reports as JSON for a single source."
   ([reports out-dir source-name source-map maintainers-map]
    (dump-json! reports out-dir source-name source-map maintainers-map "all.json" nil))
   ([reports out-dir source-name source-map maintainers-map basename extra-meta]
@@ -825,10 +818,9 @@
        (log/info "Wrote" (count data) "reports to" filename)))))
 
 (def ^:private rfc822-formatter
-  ;; DateTimeFormatter is immutable and thread-safe.  Pattern matches
-  ;; SimpleDateFormat's "EEE, dd MMM yyyy HH:mm:ss Z" output (e.g.
-  ;; "Mon, 12 May 2026 14:30:45 +0000") -- do not substitute with
-  ;; RFC_1123_DATE_TIME, which emits "GMT" and a non-padded day.
+  ;; DateTimeFormatter is immutable and thread-safe.  RFC 822 with a
+  ;; numeric zone and a zero-padded day ("Mon, 12 May 2026 14:30:45
+  ;; +0000"); RFC_1123_DATE_TIME would emit "GMT" and an unpadded day.
   (-> (java.time.format.DateTimeFormatter/ofPattern "EEE, dd MMM yyyy HH:mm:ss Z")
       (.withLocale java.util.Locale/ENGLISH)
       (.withZone java.time.ZoneOffset/UTC)))
@@ -936,7 +928,7 @@
             [] report-maps)))
 
 (defn dump-rss!
-  "Dump reports as RSS 2.0 for a single source.
+  "Write reports as RSS 2.0 for a single source.
   Only includes open reports, capped at rss-limit (50).
   Patch series are folded: one item per series."
   ([reports out-dir source-name source-map maintainers-map]
@@ -1061,7 +1053,7 @@
                   "\n"))))))
 
 (defn dump-org!
-  "Dump reports as Org for a single source."
+  "Write reports as Org for a single source."
   ([reports out-dir source-name source-map maintainers-map]
    (dump-org! reports out-dir source-name source-map maintainers-map "all.org" "reports"))
   ([reports out-dir source-name source-map maintainers-map basename title-label]
@@ -1076,7 +1068,7 @@
          (log/info "Wrote" (count data) "reports to" filename))))))
 
 (defn dump-votes!
-  "Export votes.json for a single source.
+  "Write votes.json for a single source.
   Format: {\"<mid>\": {\"+1\": [{voter, message-id}], \"-1\": [...], \"0\": [...]}}"
   [reports out-dir]
   (let [av      (ctx-votes)
@@ -1103,7 +1095,7 @@
         (log/info "Wrote" (count entries) "report(s) with votes to" filename)))))
 
 (defn dump-patches!
-  "Export patch files for a single source.
+  "Write patch files for a single source.
   Patch text is not in the default pull pattern, so it is fetched on
   demand here -- only for the reports actually written."
   [reports patches-dir]
@@ -1129,7 +1121,8 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- batch-fetch-attachments
-  "Fetch attachment data for a seq of reports. Returns {message-id -> att-email}."
+  "Fetch attachment data for a seq of reports.  Returns
+  {message-id => att-email}."
   [reports]
   (let [db (ctx-db)]
     (into {}
@@ -1140,7 +1133,7 @@
           reports)))
 
 (defn dump-text!
-  "Export text attachments (text/plain, text/x-log) to text/<mid-hash>/."
+  "Write text attachments (text/plain, text/x-log) to text/<mid-hash>/."
   [reports text-dir]
   (let [txt-reports (filter :report/has-text-attachments reports)
         att-cache   (batch-fetch-attachments txt-reports)
@@ -1170,7 +1163,8 @@
   (filter #(and (= :announcement (:report/type %)) (:report/has-ics %)) reports))
 
 (defn dump-events!
-  "Export individual .ics files to events/<mid-hash>/ for announcements with ICS."
+  "Write individual .ics files to events/<mid-hash>/ for announcements
+  with ICS."
   [reports events-dir]
   (let [ics-reports (ics-announcements reports)
         att-cache   (batch-fetch-attachments ics-reports)
@@ -1205,10 +1199,10 @@
      :vtimezones (mapcat extract-vtimezones ics-texts)}))
 
 (defn dump-events-ics!
-  "Export combined ICS calendars for announcements with VEVENT content:
-   announcements.ics (all), -open.ics, -closed.ics.  Attachments are
-   fetched once; VEVENTs are deduplicated by UID (highest SEQUENCE wins)
-   and the VTIMEZONE definitions they reference are carried along."
+  "Write combined ICS calendars for announcements with VEVENT content:
+  announcements.ics (all), -open.ics, -closed.ics.  Attachments are
+  fetched once; VEVENTs are deduplicated by UID (highest SEQUENCE wins)
+  and the VTIMEZONE definitions they reference are carried along."
   [reports events-dir source-name]
   (let [events    (ics-announcements reports)
         att-cache (batch-fetch-attachments events)
@@ -1243,16 +1237,13 @@
   (or (get-in source-map [source-name :export-formats])
       default-export-formats))
 
-;; Export scope: the 5-tuple {:reports :reports-dir :source-name
-;; :source-map :maintainers-map} that every dump-* orchestrator
-;; consumes.  Built once in `export-source!` and propagated as a map
-;; to avoid positional-argument errors.
-
 (defn- dump-typed-formats!
   "Write scope's reports in every format enabled by `fmts`: JSON
   (when `fmts \"json\"` or `:json-always?`), RSS (when `fmts \"rss\"`),
   Org (when `fmts \"org\"`).  `basename` is the file stem (no
-  extension); `label` is the human title used in RSS/Org headers."
+  extension); `label` is the human title used in RSS/Org headers.
+  The scope is the map {:reports :reports-dir :source-name :source-map
+  :maintainers-map} built once in `export-source!`."
   [{:keys [reports reports-dir source-name source-map maintainers-map]}
    fmts basename label
    & {:keys [json-always? counts]}]
@@ -1274,7 +1265,7 @@
     (dump-typed-formats! (assoc scope :reports reports) fmts basename label)))
 
 (defn- dump-per-type!
-  "Export per-type JSON, Org, and RSS files for all report types
+  "Write per-type JSON, Org, and RSS files for all report types
   present."
   [{:keys [reports] :as scope} fmts]
   (doseq [rtype report-types
@@ -1282,9 +1273,9 @@
     (dump-slice! scope (filter-reports reports {:type rtype}) fmts plural plural)))
 
 (defn dump-events-filtered!
-  "Export events.{json,org,xml} (open) and events-closed.{json,org,xml}
-  (closed) for announcements that have ICS content, in the formats
-  enabled by `fmts`."
+  "Write events.{json,org,xml} (open) and events-closed.{json,org}
+  (closed; RSS holds open reports only) for announcements that have
+  ICS content, in the formats enabled by `fmts`."
   [{:keys [reports] :as scope} fmts]
   (let [events (ics-announcements reports)]
     (dump-slice! scope (open-reports events) fmts "events" "events")
@@ -1292,12 +1283,13 @@
                  "events-closed" "events (closed)")))
 
 (defn- dump-open-closed!
-  "Export open/closed split files and meta.json with summary counts.
+  "Write open/closed split files and meta.json with summary counts.
   all-open.json is loaded by index.html on first paint (fast).
   all-closed.json is lazy-loaded when user deactivates the Open filter.
   meta.json is the per-source manifest: summary counts, report and
   stats file lists, maintainers.
-  Produces per-type -open and -closed files in all enabled formats."
+  Writes per-type -open and -closed files in the enabled formats
+  (no RSS for closed reports: `dump-rss!` keeps open ones only)."
   [{:keys [reports reports-dir source-name source-map] :as scope} fmts]
   (let [open        (vec (open-reports reports))
         closed      (vec (filter :report/closed reports))
@@ -1351,7 +1343,7 @@
           (json/generate-string meta-data {:pretty true}))
     (log/info "Wrote meta.json")
     ;; Self-contained config.edn so anyone can reproduce this dashboard on
-    ;; their own copy of the mail (linked from docs.html under Configuration).
+    ;; their own copy of the emails (linked from docs.html, Configuration).
     (when-let [cfg-edn (reproducible-config-str (ctx-config) source-name)]
       (spit (str reports-dir "/config.edn") cfg-edn)
       (log/info "Wrote config.edn"))
@@ -1397,7 +1389,7 @@
                  (formats "json") (conj [:a {:href (str slug "/reports/all.json")} "JSON"])))]])
 
 (defn dump-root-index!
-  "Generate public/index.html listing all exported sources.
+  "Write public/index.html listing all exported sources.
   Reads each source's reports/meta.json for summary counts.
   Feed links honor each source's effective :export-formats so the
   index never points at files the export does not produce."
@@ -1499,8 +1491,8 @@
 ;; ---------------------------------------------------------------------------
 
 (def formats
-  "\"all\" exports every source in every format; \"root\" only
-  regenerates public/index.html."
+  "Export targets (the positional argument): \"all\" writes the
+  per-source trees, \"root\" only regenerates public/index.html."
   #{"all" "root"})
 
 (defn- validate-opts!

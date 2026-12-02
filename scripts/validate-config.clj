@@ -6,7 +6,7 @@
 ;;   bb test-config [path]
 ;;   bb scripts/validate-config.clj [path]
 ;;
-;; Defaults to ./config.edn if no path given.
+;; Path: the argument, else $BONE_CONFIG, else ./config.edn.
 
 (ns validate-config
   (:require [clojure.spec.alpha :as s]
@@ -23,7 +23,6 @@
 ;; Specs
 ;; ---------------------------------------------------------------------------
 
-;; Primitives
 (s/def ::non-blank-string (s/and string? (complement str/blank?)))
 (s/def ::pos-int (s/and int? pos?))
 
@@ -75,7 +74,6 @@
 (defn- exactly-one-source-type? [src]
   (= 1 (count (filter some? (map src [:list :alias :to])))))
 
-;; Source
 (s/def :source/name common/valid-config-name?)
 (s/def :source/list :match/list-id)
 (s/def :source/alias :match/alias)
@@ -98,9 +96,7 @@
 (s/def :source/notifications (s/keys :req-un [:source-notif/enabled]))
 
 ;; Per-source maintainers (optional) -- plain list of email strings.
-;; The first entry is the lead (a display convention).  For historical
-;; evolution, use :periods (defined further down, after ::commands-map
-;; / ::labels).
+;; The first entry is the lead (a display convention).
 (s/def :source/maintainers (s/coll-of ::email :kind vector? :min-count 1))
 
 (s/def ::source
@@ -123,7 +119,6 @@
   (s/and (s/coll-of ::source :kind vector? :min-count 1)
          (fn [srcs] (common/all-distinct? (map :name srcs)))))
 
-;; DB
 (s/def :db/path ::non-blank-string)
 (s/def :bone/db (s/keys :req-un [:db/path]))
 
@@ -154,7 +149,6 @@
 ;; Theme (optional, global only)
 (s/def :bone/theme ::non-blank-string)
 
-;; SMTP
 (s/def :smtp/host ::non-blank-string)
 (s/def :smtp/port ::pos-int)
 (s/def :smtp/user ::non-blank-string)
@@ -193,8 +187,8 @@
 ;; Valid report type keywords -- derived from common/report-type-spec.
 (def valid-report-types (into #{} (map :type) common/report-type-spec))
 
-;; Command IDs (for extended :commands format) -- derived from the
-;; registry so a new command is automatically accepted here.
+;; Command IDs -- derived from the registry so a new command is
+;; automatically accepted here.
 (def valid-command-ids
   (into #{} (map :id) reg/commands))
 
@@ -202,8 +196,7 @@
 
 ;; Per-source commands (optional).
 ;; Values are maps with any of :words, :scope, :report-types (at least one).
-;; Each word in :words is a bare string. For historical vocabulary
-;; evolution, declare multiple :periods entries on the source.
+;; Each word in :words is a bare string.
 (s/def ::trigger-words (s/coll-of ::non-blank-string :kind vector? :min-count 1))
 (s/def ::command-scope valid-scopes)
 (s/def ::command-report-types (s/coll-of valid-report-types :kind set? :min-count 1))
@@ -227,7 +220,7 @@
 ;; Global commands (optional) -- same shape as per-source
 (s/def :bone/commands ::commands-map)
 
-;; Subject triggers: map of report-type keyword -> vector of tag strings
+;; Subject labels: map of report-type keyword => vector of label strings
 ;; e.g. {:bug ["BUG" "DEFECT"] :request ["POLL" "TODO" "FR"]}
 (s/def ::label-tags (s/coll-of ::non-blank-string :kind vector? :min-count 1))
 (s/def ::labels
@@ -295,10 +288,8 @@
   (s/and ::non-blank-string #(re-matches #"\d+[dwmy](?:\s+\d+[dwmy])*" %)))
 (s/def :source/awaiting-delay :bone/awaiting-delay)
 
-;; Command syntax mode: :loose (default -- ! is optional on every Bone
-;; instruction) or :strict (! required on every Bone instruction).
-;; For historical evolution of this setting, declare multiple periods
-;; on the source.
+;; Command syntax mode: :loose (default -- ! is optional on every BONE
+;; command) or :strict (! required on every BONE command).
 (s/def :bone/command-syntax #{:loose :strict})
 (s/def :source/command-syntax :bone/command-syntax)
 
@@ -312,7 +303,8 @@
 
 ;; Per-source periods (optional) -- time-windowed overrides for
 ;; :maintainers / :commands / :command-syntax / :labels /
-;; :restricted-types / :patch-triggers?.
+;; :restricted-types / :patch-triggers?, for settings that changed
+;; over the life of the source.
 ;; Each period is a map with optional :start, :end (ISO yyyy-MM-dd) and
 ;; any subset of the overridable keys. Periods must be contiguous.
 ;; Only the first may omit :start (unbounded past); only the last may
@@ -384,8 +376,7 @@
 (defn- pre-check-commands
   "Return a seq of human-readable errors for the top-level :commands
   map and each source's :commands map, or nil.  A top-level
-  :global-commands is rejected: the application only reads :commands,
-  so that key would be silently ignored at runtime."
+  :global-commands gets its own message pointing to :commands."
   [config]
   (let [errs (concat (when (contains? config :global-commands)
                        [(str ":global-commands is not a top-level config key"
@@ -523,10 +514,10 @@
 
 (defn- inline-password-locations
   "Read config.edn as it was written -- without resolving #bone/env or
-   :password-file -- and return a vector of human-readable location
-   labels where :password is a plain inline string: a reminder that
-   credentials can live in a sidecar file or environment variable
-   instead."
+  :password-file -- and return a vector of human-readable location
+  labels where :password is a plain inline string: a reminder that
+  credentials can live in a sidecar file or environment variable
+  instead."
   [path]
   (let [f (io/file path)]
     (when (.exists f)

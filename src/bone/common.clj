@@ -18,10 +18,6 @@
            [java.time.format DateTimeFormatter]
            [java.util Date]))
 
-;; ---------------------------------------------------------------------------
-;; Constants
-;; ---------------------------------------------------------------------------
-
 (def bone-schema
   (edn/read-string (slurp (io/resource "bone-schema.edn"))))
 
@@ -36,24 +32,20 @@
     (str (System/getProperty "user.home") (subs p 1))
     p))
 
-;; Shared identifier rule for :sources [{:name ...}] and :mailboxes
-;; [{:name ...}].  Starts with alphanum; spaces allowed in the middle
-;; (but not trailing) to keep current :source/name configs valid; no
-;; slash / colon / control chars (those would break paths or
-;; watermark ids).
+;; Name of a :sources or :mailboxes entry: alphanumeric start, then
+;; letters, digits, space, . _ -, no trailing space.  No slash, colon
+;; or control char (those would break paths or watermark ids).
 (def config-name-regex #"[a-zA-Z0-9](?:[a-zA-Z0-9 ._-]*[a-zA-Z0-9._-])?")
 
 (defn valid-config-name?
-  "True iff `s` is a non-blank string matching `config-name-regex`."
+  "True when `s` is a non-blank string matching `config-name-regex`."
   [s]
   (and (string? s)
        (not (str/blank? s))
        (some? (re-matches config-name-regex s))))
 
 (defn all-distinct?
-  "True iff `coll` contains no duplicates (under `=`).  Prefer over
-  `(apply distinct? coll)` -- the latter throws on empty collections
-  and depends on splatting through `apply`."
+  "True when `coll` has no duplicates; true for an empty coll."
   [coll]
   (= (count coll) (count (distinct coll))))
 
@@ -84,7 +76,7 @@
 (def patch-filename-re #"(?i)\.(patch|diff)$")
 
 (defn patch-file?
-  "True if filename looks like a patch/diff file."
+  "True when filename looks like a patch/diff file."
   [filename]
   (boolean (and filename (re-find patch-filename-re filename))))
 
@@ -93,7 +85,7 @@
   #{"text/plain" "text/x-log"})
 
 (defn text-attachment?
-  "True if an attachment has a text/plain or text/x-log content type
+  "True when an attachment has a text/plain or text/x-log content type
   and is not a patch: a .patch/.diff file is published as a patch
   whatever its content type (some mailers send it as text/plain), and
   must not show up a second time as a text attachment."
@@ -125,10 +117,10 @@
 
 (def trailer-keys
   "Person trailers collected from replies to a patch, b4-style:
-  lowercase key -> canonical capitalization.  Distinct from the BONE
-  command layer (`Acked-by:` as a maintainer proxy command): trailers
-  are collected verbatim from anyone, for clients to fold into the
-  commit message when applying the patch."
+  lowercase key => canonical capitalization.  Distinct from the BONE
+  command layer (`Acked-by:` as a command crediting a third party):
+  trailers are collected verbatim from anyone, for clients to fold
+  into the commit message when applying the patch."
   {"acked-by"        "Acked-by"
    "reviewed-by"     "Reviewed-by"
    "tested-by"       "Tested-by"
@@ -138,10 +130,10 @@
    "co-developed-by" "Co-developed-by"})
 
 (def ^:private patch-start-line-re
-  "First line of a patch pasted inline in a reply (mirrors detect's
-  inline-patch-start-patterns, which bone.detect cannot share without
-  inverting the dependency).  extract-trailers stops there, so a fixup
-  pasted below the reply text cannot leak its own Signed-off-by."
+  "First line of a patch pasted inline in a reply (kept in sync by
+  hand with bone.detect/inline-patch-start-patterns).  extract-trailers
+  stops there, so a fixup pasted below the reply text cannot leak its
+  own Signed-off-by."
   #"^(?:From [0-9a-f]{40} |diff --git |--- a/)")
 
 (defn lines-before-patch
@@ -175,7 +167,6 @@
 ;; Date formatting
 ;; ---------------------------------------------------------------------------
 
-;; Thread-safe formatter (DateTimeFormatter is immutable and safe to share).
 (def ^:private date-iso-fmt
   (-> (DateTimeFormatter/ofPattern "yyyy-MM-dd")
       (.withZone (ZoneId/of "UTC"))))
@@ -225,8 +216,7 @@
 
 (defn parse-delay
   "Parse a duration value into a number of days.
-  Accepts an integer (days) or a duration string (\"30d\", \"6w\", \"3m\").
-  Note: \"0d\" returns 0, meaning 'expire immediately'."
+  Accepts an integer (days) or a duration string (\"30d\", \"6w\", \"3m\")."
   [v]
   (cond
     (integer? v) v
@@ -250,7 +240,8 @@
 
 (defn parse-headers
   "Parse headers-edn into a seq of [key value] pairs.
-  Accepts a string (EDN) or an already-parsed collection. Returns nil on failure."
+  Accepts a string (EDN) or an already-parsed collection.  Returns nil
+  on failure."
   [headers-edn]
   (when headers-edn
     (try
@@ -261,7 +252,8 @@
 
 (defn get-header
   "Case-insensitive header lookup from headers (string, map, or parsed seq).
-  Returns the first value (string) or a vector if the header appears multiple times."
+  Returns the first value (string) or a vector if the header appears
+  multiple times."
   [headers-edn header-name]
   (when-let [headers (parse-headers headers-edn)]
     (let [lname (str/lower-case header-name)]
@@ -285,16 +277,16 @@
   (str "[^@\\s<>,;()\"'][^@\\s<>,;()\"]*"
        "@[^@\\s<>,;()\"]+\\.[^@\\s<>,;()\"]*[^@\\s<>,;()\".:?!']"))
 
-;; RFC 5322 §3.6.4 token shape -- msg-id = "<" id-left "@" id-right ">".
+;; RFC 5322 section 3.6.4 token shape -- msg-id = "<" id-left "@" id-right ">".
 ;; Reject whitespace and angle brackets inside; tolerate the obs-* set
 ;; through the broad atext-ish character class.
 (def ^:private mid-token-re #"<[^<>\s]+>")
 
 (defn normalize-mid
   "Normalize a bracketed Message-Id by lowercasing the domain part
-  (everything after the last `@`), per RFC 5322 §3.6.4 which makes the
-  id-right case-insensitive while keeping the id-left case-sensitive.
-  Returns nil on nil; leaves mids without `@` untouched."
+  (everything after the last `@`), per RFC 5322 section 3.6.4 which
+  makes the id-right case-insensitive while keeping the id-left
+  case-sensitive.  Nil-safe; leaves mids without `@` untouched."
   [mid]
   (when mid
     (let [at (.lastIndexOf ^String mid (int \@))]
@@ -314,7 +306,7 @@
 
 (defn extract-bracketed-id
   "Extract the first <addr@domain> token from a header value, domain
-  lowercased (RFC 5322 §3.6.4)."
+  lowercased (RFC 5322 section 3.6.4)."
   [v]
   (some-> (bracketed-token v) normalize-mid))
 
@@ -372,7 +364,7 @@
     (str/lower-case (str/trim (or (second (re-find #"<([^>]+)>" s)) s)))))
 
 (defn- any-matches?
-  "True if a header value in `coll` equals the source key `expected`,
+  "True when a header value in `coll` equals the source key `expected`,
   case aside.  Exact, not substring: :list \"gnu-emacs\" must not
   capture help-gnu-emacs.gnu.org, nor :alias bugs@x.org debbugs@x.org."
   [coll expected]
@@ -413,20 +405,16 @@
   [headers-edn]
   (let [hdrs (parse-headers headers-edn)]
     (cond
-      ;; 1. Any List-Id or X-BeenThere => mailing list
       (or (get-header hdrs "List-Id")
           (get-header hdrs "X-BeenThere"))
       :list
 
-      ;; 2a. Original recipient not in To/Cc => alias
       (original-recipient-not-in-to-cc? hdrs)
       :alias
 
-      ;; 2b. Multiple distinct Delivered-To => alias
       (multiple-delivered-to? hdrs)
       :alias
 
-      ;; 3. Otherwise => direct
       :else :direct)))
 
 (defn- match-source?
@@ -516,7 +504,7 @@
    "Expired"   :expired})
 
 (defn bang-prefix
-  "Regex fragment for the `!` prefix on Bone instructions.
+  "Regex fragment for the `!` prefix on BONE commands.
   Required when `strict-syntax?` is true, optional otherwise."
   [strict-syntax?]
   (if strict-syntax? "!" "!?"))
@@ -605,12 +593,12 @@
   (into [] (comp (map str/lower-case) (distinct)) (:maintainers source-cfg)))
 
 (defn maintainer?
-  "True if `addr` is a maintainer in `source-cfg` (case-insensitive)."
+  "True when `addr` is a maintainer in `source-cfg` (case-insensitive)."
   [source-cfg addr]
   (boolean (and addr (some #{(str/lower-case addr)} (maintainers source-cfg)))))
 
 ;; ---------------------------------------------------------------------------
-;; Report scoring
+;; Report priority
 ;; ---------------------------------------------------------------------------
 
 (defn report-priority [report]

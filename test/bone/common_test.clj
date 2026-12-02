@@ -1,13 +1,7 @@
 (ns bone.common-test
-  "Unit tests for bone.common pure functions:
-  classify-delivery, classify-source, parse-duration-str,
-  gate-related helpers."
+  "Unit tests for the pure functions of bone.common."
   (:require [clojure.test :refer [deftest is testing]]
             [bone.common :as common]))
-
-;; ---------------------------------------------------------------------------
-;; parse-duration-str
-;; ---------------------------------------------------------------------------
 
 (deftest parse-duration-str-test
   (testing "single units"
@@ -43,20 +37,12 @@
     (is (thrown-with-msg? Exception #"Invalid duration syntax"
                           (common/parse-duration-str "1d garbage")))))
 
-;; ---------------------------------------------------------------------------
-;; parse-iso-date
-;; ---------------------------------------------------------------------------
-
 (deftest parse-iso-date-test
   (testing "valid calendar dates"
     (is (some? (common/parse-iso-date "2026-02-28"))))
   (testing "invalid calendar dates are rejected, not normalized"
     (is (nil? (common/parse-iso-date "2026-02-31")))
     (is (nil? (common/parse-iso-date "2026-13-01")))))
-
-;; ---------------------------------------------------------------------------
-;; strip-signature
-;; ---------------------------------------------------------------------------
 
 (deftest strip-signature-test
   (testing "strips LF signature"
@@ -75,10 +61,6 @@
   (testing "handles nil input gracefully"
     (is (nil? (common/strip-signature nil)))))
 
-;; ---------------------------------------------------------------------------
-;; parse-delay
-;; ---------------------------------------------------------------------------
-
 (deftest parse-delay-test
   (testing "integer passthrough"
     (is (= 42 (common/parse-delay 42)))
@@ -91,10 +73,6 @@
   (testing "nil on unsupported types"
     (is (nil? (common/parse-delay :foo)))
     (is (nil? (common/parse-delay nil)))))
-
-;; ---------------------------------------------------------------------------
-;; classify-delivery
-;; ---------------------------------------------------------------------------
 
 (defn- make-headers [& kvs]
   (pr-str (vec (partition 2 kvs))))
@@ -146,10 +124,6 @@
 
   (testing "nil headers => :direct"
     (is (= :direct (common/classify-delivery nil)))))
-
-;; ---------------------------------------------------------------------------
-;; classify-source
-;; ---------------------------------------------------------------------------
 
 (def test-sources
   [{:name "my-list"  :list "bugs.example.org"}
@@ -215,19 +189,11 @@
             test-sources))
         "a repeated List-Id matches on any of its values")))
 
-;; ---------------------------------------------------------------------------
-;; source-type
-;; ---------------------------------------------------------------------------
-
 (deftest source-type-test
   (is (= :mailing-list (common/source-type {:list "x"})))
   (is (= :alias        (common/source-type {:alias "x"})))
   (is (= :mailbox      (common/source-type {:to "x"})))
   (is (nil?            (common/source-type {:name "broken"}))))
-
-;; ---------------------------------------------------------------------------
-;; slugify
-;; ---------------------------------------------------------------------------
 
 (deftest slugify-test
   (is (= "hello-world"  (common/slugify "Hello World")))
@@ -267,12 +233,12 @@
     (is (= "<abc@x>" (common/extract-bracketed-id "   <abc@x>   "))))
   (testing "vector values take the first element"
     (is (= "<abc@x>" (common/extract-bracketed-id ["<abc@x>" "<other@y>"]))))
-  (testing "rejects values without a bracketed token (RFC 5322 §3.6.4)"
+  (testing "rejects values without a bracketed token (RFC 5322, section 3.6.4)"
     (is (nil? (common/extract-bracketed-id "  abc@x  ")))
     (is (nil? (common/extract-bracketed-id "no brackets here"))))
   (testing "rejects bracketed tokens with internal whitespace"
     (is (nil? (common/extract-bracketed-id "<foo bar@x>"))))
-  (testing "lowercases the domain part (RFC 5322 §3.6.4)"
+  (testing "lowercases the domain part (RFC 5322, section 3.6.4)"
     (is (= "<abc@example.com>" (common/extract-bracketed-id "<abc@Example.COM>")))
     (is (= "<Local-Part@example.com>"
            (common/extract-bracketed-id "<Local-Part@EXAMPLE.com>"))))
@@ -328,18 +294,10 @@
     (is (= :maintainer (:scope (:acked ov))))
     (is (= #{:bug} (:report-types (:acked ov))))))
 
-;; ---------------------------------------------------------------------------
-;; resolve-command-syntax
-;; ---------------------------------------------------------------------------
-
 (deftest resolve-command-syntax-rejects-unknown
   ;; The accepted values are covered through build-source-commands.
   (is (thrown? clojure.lang.ExceptionInfo
                (common/resolve-command-syntax {:command-syntax :bad}))))
-
-;; ---------------------------------------------------------------------------
-;; sent-via-source-channel?
-;; ---------------------------------------------------------------------------
 
 (deftest sent-via-source-channel-test
   (testing "mailing-list source: only :list delivery is via channel"
@@ -364,10 +322,6 @@
     (is (false? (common/sent-via-source-channel? :direct {})))
     (is (false? (common/sent-via-source-channel? :list {})))))
 
-;; ---------------------------------------------------------------------------
-;; text-attachment?
-;; ---------------------------------------------------------------------------
-
 (deftest text-attachment-test
   (is (true?  (common/text-attachment? {:attachment/content-type "text/plain"
                                         :attachment/filename     "backtrace.txt"})))
@@ -383,10 +337,6 @@
                                           :attachment/filename     "0001-fix.patch"})))
     (is (false? (common/text-attachment? {:attachment/content-type "text/plain; charset=us-ascii"
                                           :attachment/filename     "changes.DIFF"})))))
-
-;; ---------------------------------------------------------------------------
-;; valid-config-name?
-;; ---------------------------------------------------------------------------
 
 (deftest valid-config-name-test
   (testing "accepts alphanum start, spaces/dots/dashes in the middle"
@@ -415,7 +365,7 @@
 
   (testing "Reply-To present but From-name has no 'via' marker: keep From"
     ;; Standard Reply-To use (e.g. 'reply to my work address').  We must
-    ;; NOT swap -- the actual author is in From.
+    ;; not swap -- the actual author is in From.
     (is (= {:address "alice@example.org" :name "Alice"}
            (common/resolve-author
             {:from-address "alice@example.org"
@@ -424,9 +374,8 @@
                              :name    "Alice (work)"}]}))))
 
   (testing "Mailman/DMARC munging: From-name has 'via' + Reply-To different => use Reply-To"
-    ;; Mirrors the BUG-org-habit fixture: Daniel Mendler's post via
-    ;; gnu.org's mailman has From rewritten to the list address, and
-    ;; the original sender address lives in Reply-To.
+    ;; Mailman rewrites From to the list address; the original
+    ;; sender address lives in Reply-To.
     (is (= {:address "mail@daniel-mendler.de" :name "Daniel Mendler"}
            (common/resolve-author
             {:from-address "emacs-orgmode@gnu.org"
@@ -456,10 +405,6 @@
             {:from-address "alice@example.org"
              :from-name    "Alice via \"L\""
              :reply-to     [{:address "alice@example.org"}]})))))
-
-;; ---------------------------------------------------------------------------
-;; extract-trailers
-;; ---------------------------------------------------------------------------
 
 (deftest extract-trailers-test
   (testing "collects person trailers with canonical capitalization"

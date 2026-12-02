@@ -1,12 +1,8 @@
 (ns bone.commands-test
-  "Unit tests for the loose/strict :command-syntax modes.
-
-  The matrix being verified: every Bone command (bareword, negative
-  bareword, -by line, Date/Topic/Expiry/Deadline line, Superseded-by,
-  role command) must be:
-
-    - accepted with and without `!` prefix in :loose mode
-    - accepted only with `!` prefix in :strict mode"
+  "Unit tests for bone.commands: loose/strict :command-syntax (the
+  `!` prefix is optional in :loose mode, required in :strict mode),
+  word and line detection, scope partitions, command resolution,
+  votes and Topics: edits."
   (:require [clojure.test :refer [deftest is testing]]
             [bone.commands :as commands]
             [bone.common :as common]))
@@ -26,7 +22,7 @@
   (testing "a final period is not part of a bare message-id"
     (is (= "<a@b.c>"
            (:target-message-id (first (detect-with false "Superseded-by: a@b.c.\n"))))))
-  (testing "a bracketed message-id keeps working with a final period"
+  (testing "a final period after a bracketed message-id is not part of it"
     (is (= "<a@b.c>"
            (:target-message-id (first (detect-with false "Superseded-by: <a@b.c>.\n"))))))
   (testing "a line naming several message-ids does not match"
@@ -63,10 +59,6 @@
       (is (empty? (detect-with true (str line "\n"))))
       (is (seq    (detect-with true (str "!" line "\n")))))))
 
-;; ---------------------------------------------------------------------------
-;; build-source-commands shape
-;; ---------------------------------------------------------------------------
-
 (deftest build-source-commands-shape
   (testing "scalar :strict produces strict-syntax? true"
     (let [sc (commands/build-source-commands {:command-syntax :strict})]
@@ -85,9 +77,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest word-tx-lowercases-address-cache
-  (testing "build-word-tx stores :report/*-address lowercased regardless of
-            the sender's from-address casing -- so downstream comparisons
-            are stable even if the user's MUA rewrites address case"
+  (testing "build-word-tx lowercases the :report/*-address it stores"
     (let [word-result {:report/acked 999}
           [tx _ _] (commands/build-word-tx 42 word-result 999 "Alice@Example.COM" {})]
       (is (some (fn [datom] (= datom [:db/add 42 :report/acked-address "alice@example.com"]))
@@ -106,7 +96,7 @@
       (is (= [{:action :set :attr :report/acked :email-address "x@y.com"
                :scope :user :id :acked-by}]
              (vec (detect-with false "Reviewed-by: Jane Doe <x@y.com>\n")))))
-    (testing "Acked-by: keeps working"
+    (testing "Acked-by: yields the same command"
       (is (= [{:action :set :attr :report/acked :email-address "x@y.com"
                :scope :user :id :acked-by}]
              (vec (detect-with false "Acked-by: x@y.com\n")))))
@@ -307,7 +297,7 @@
     (is (= [{:action :set-expiry :date (iso "2026-09-01") :scope :user :id :expiry}]
            (detect-lines :bug "Expiry: 2026-09-01\n")))
     (is (= [] (detect-lines :bug "Expiry: deadline\n"))
-        "no longer a command: :inactive-after :deadline lives in the config")
+        "not a command: :inactive-after :deadline lives in the config")
     (is (= [{:action :set-deadline :date (iso "2026-02-09") :scope :user :id :deadline}]
            (detect-lines :bug "Deadline: 30d\n" nil (iso "2026-01-10"))))
     (is (= [{:action :set-expiry :date (iso "2026-01-06") :scope :user :id :expiry}]

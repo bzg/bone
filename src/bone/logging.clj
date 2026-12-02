@@ -3,23 +3,16 @@
 ;; License-Filename: LICENSES/EPL-2.0.txt
 
 (ns bone.logging
-  "Shared logging utilities: size parsing, log rotation, file appender."
+  "Daemon file logging: size parsing, rotation, Timbre file appender,
+  exception-msg."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [taoensso.timbre :as log]))
-
-;; ---------------------------------------------------------------------------
-;; Exception message helper
-;; ---------------------------------------------------------------------------
 
 (defn exception-msg
   "(.getMessage e) or the exception class name (avoids nil-rendered logs)."
   [^Throwable e]
   (or (.getMessage e) (str (class e))))
-
-;; ---------------------------------------------------------------------------
-;; Size parsing
-;; ---------------------------------------------------------------------------
 
 (defn parse-size
   "\"10MB\" => bytes (supports KB/MB/GB, internal spaces tolerated).
@@ -32,10 +25,6 @@
       (str/ends-with? s "KB") (some-> (parse-long (str/replace s #"KB$" "")) (* 1024))
       :else                   (parse-long s))))
 
-;; ---------------------------------------------------------------------------
-;; Log rotation
-;; ---------------------------------------------------------------------------
-
 (defn rotate-log!
   "Rotate log-file if it exceeds max-bytes, keeping up to backlog files."
   [log-file max-bytes backlog]
@@ -47,15 +36,11 @@
           (when (.exists src) (.renameTo src dst))))
       (.renameTo f (io/file (str log-file ".1"))))))
 
-;; ---------------------------------------------------------------------------
-;; File appender
-;; ---------------------------------------------------------------------------
-
 (def ^:private file-log-lock (Object.))
 
 (defn- escape-log-line
   "Neutralize CR/LF in a single log message so email-controlled fields
-   (subject, From, ...) cannot inject forged log lines."
+  (subject, From, ...) cannot inject forged log lines."
   ^String [^String s]
   (-> s
       (str/replace "\r" "\\r")

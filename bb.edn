@@ -4,15 +4,17 @@
  ;;   clojure -M:run                (single pass)
  ;;   clojure -M:run -- --watch     (daemon)
  ;;   clojure -M:run -- --fetch 4d  (recovery)
+ ;;   clojure -M:test               (tests)
  ;;
- ;; Export and notify are read-only bb scripts:
+ ;; The bb tasks below only read the database, except
+ ;; `maintenance --delete`, which retracts orphan emails.
 
   :init (defn rm-rf [^java.io.File f]
           (when (.isDirectory f)
             (doseq [c (.listFiles f)] (rm-rf c)))
           (.delete f))
 
-  export     {:doc  "Export reports: bb export [--force] [--index-only] [-n source] [-p 1|2|3] [-s 1-7]"
+  export     {:doc  "Export reports: bb export [all|root] [--force] [--index-only] [-n source] [-p 1|2|3] [-s 1-7] (all flags: scripts/bone-export.clj header)"
               :task (apply shell "bb scripts/bone-export.clj" *command-line-args*)}
 
   notify     {:doc  "Send notification emails: bb notify [--dry-run] [--debug]"
@@ -38,7 +40,7 @@
                           (.delete f)
                           (println "Deleted" (.getPath f)))))}
 
-  test-config {:doc  "Validate config.edn (pass path as arg, default: ./config.edn)"
+  test-config {:doc  "Validate config.edn (path: argument, else $BONE_CONFIG, else ./config.edn)"
                :task (apply shell "bb scripts/validate-config.clj" *command-line-args*)}
 
   test-search {:doc  "Run the search-engine conformance cases (needs node)"
@@ -85,8 +87,6 @@
                                    "  -jar \"$here/../target/bone.jar\" \"$@\"\n"))
                         (.setExecutable wrapper true)
                         (println "Built target/bone.jar and bin/bone")))}
-
-  ;; Integration tests: clojure -M:test
 
   test-smtp  {:doc  "Test SMTP config: bb test-smtp [--to addr] [--send] (default = validate only)"
               :task (apply shell "bb scripts/bone-email-test.clj" *command-line-args*)}}}

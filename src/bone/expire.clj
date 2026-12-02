@@ -30,7 +30,8 @@
 
 (defn- parse-expiry-rule
   "Normalize an expiry rule map.
-  Expects a map with :inactive-after (integer, duration string, ISO date, or :deadline)."
+  Expects a map with :inactive-after (integer, duration string, ISO
+  date, or :deadline)."
   [v]
   (when (map? v)
     (let [after (:inactive-after v)]
@@ -74,7 +75,6 @@
   (let [{:keys [delay-days expires-on-deadline expires-on-date max-status max-priority]} rule
         last-activity (:report/last-activity report-data)]
     (and
-     ;; Age check: deadline-based, fixed date, or delay from last activity
      (cond
        expires-on-deadline
        (when-let [deadline (:report/deadline-value report-data)]
@@ -87,10 +87,8 @@
        (and delay-days last-activity
             (.before ^Date last-activity now)
             (> (common/days-between last-activity now) delay-days)))
-     ;; Status ceiling (activity score: acked=1 + owned=2, range 0-3)
      (or (nil? max-status)
          (<= (report-activity-score report-data) max-status))
-     ;; Priority ceiling
      (or (nil? max-priority)
          (<= (common/report-priority report-data) max-priority)))))
 
@@ -121,8 +119,8 @@
           (get (:tempids tx) tempid)))))
 
 (defn- should-expire?
-  "True when a report matches its explicit :expiry-value or the
-  source-level expiry rule for its type."
+  "True when the report's explicit :report/expiry-value day is over;
+  without one, when the source's :expiry rule for its type matches."
   [report-data source-map src rtype now]
   (let [explicit-expiry (:report/expiry-value report-data)]
     (if explicit-expiry

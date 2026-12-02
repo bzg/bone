@@ -3,10 +3,8 @@
 ;; License-Filename: LICENSES/EPL-2.0.txt
 
 (ns bone.qualified-links-test
-  "Integration tests for the qualified-relations layer (:rel/*).
-  Validates link-rel! behaviour: posts :related-to between threaded
-  reports, and additionally :resolves when the new report is a patch
-  in reply to a bug or request."
+  "Integration tests for qualified relations (:rel/*): link-rel!,
+  closure commands, Related-to:, credit propagation and votes."
   {:clj-kondo/config '{:lint-as {bone.test-helpers/with-db clojure.core/fn}}}
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
@@ -27,7 +25,7 @@
   (th/insert-report! conn {:mid mid :email-eid email-eid :type type}))
 
 (defn- get-relations
-  "Return all relations targeting OR sourced from the given report eid,
+  "Return all relations targeting or sourced from the given report eid,
   as maps {:from :to :kind :active? :setter}."
   [db report-eid]
   (->> (d/q '[:find ?from ?to ?kind ?active ?setter
@@ -44,12 +42,8 @@
        (mapv (fn [[f t k a s]]
                {:from f :to t :kind k :active? a :setter s}))))
 
-;; ---------------------------------------------------------------------------
-;; Tests
-;; ---------------------------------------------------------------------------
-
 (deftest link-rel!-patch-replies-to-bug
-  (testing "patch posted in reply to bug => :related-to AND :resolves posted"
+  (testing "patch sent in reply to bug => :related-to and :resolves posed"
     (th/with-db [conn]
       (let [bug-email   (mk-email! conn "<bug-1@x>" "alice@x" #inst "2026-01-01")
             bug-eid     (mk-report! conn "<bug-1@x>" bug-email :bug)
@@ -60,15 +54,15 @@
         (#'digest/link-rel! conn patch-eid :patch patch-email-map [bug-eid])
         (let [rels (get-relations (d/db conn) patch-eid)
               kinds (set (map :kind rels))]
-          (is (contains? kinds :related-to)  ":related-to posted")
-          (is (contains? kinds :resolves)    ":resolves posted (patch -> bug)")
-          (is (contains? kinds :resolved-by) "inverse :resolved-by posted")
+          (is (contains? kinds :related-to)  ":related-to posed")
+          (is (contains? kinds :resolves)    ":resolves posed (patch resolves bug)")
+          (is (contains? kinds :resolved-by) "inverse :resolved-by posed")
           (is (every? :active? rels)         "all posed relations are active")
           (is (every? #(= "bob@x" (:setter %)) rels)
               "setter is the patch author"))))))
 
 (deftest link-rel!-bug-replies-to-bug
-  (testing "bug posted in reply to another bug => :related-to only, no :resolves"
+  (testing "bug sent in reply to another bug => :related-to only, no :resolves"
     (th/with-db [conn]
       (let [parent-email (mk-email! conn "<bug-A@x>" "alice@x" #inst "2026-01-01")
             parent-eid   (mk-report! conn "<bug-A@x>" parent-email :bug)
@@ -80,7 +74,7 @@
         (let [rels (get-relations (d/db conn) child-eid)
               kinds (set (map :kind rels))]
           (is (contains? kinds :related-to)
-              ":related-to posted between two bugs")
+              ":related-to posed between two bugs")
           (is (not (contains? kinds :resolves))
               "no :resolves (bug doesn't resolve bug)")
           (is (not (contains? kinds :resolved-by))
@@ -99,14 +93,13 @@
         (#'digest/link-rel! conn patch-eid :patch patch-email-map [bug-eid])
         (let [rels (get-relations (d/db conn) patch-eid)
               kinds (frequencies (map :kind rels))]
-          ;; expected: 1 :related-to (symmetric) + 1 :resolves + 1 :resolved-by = 3 datoms total
-          (is (= 1 (kinds :related-to))  "exactly one :related-to datom")
-          (is (= 1 (kinds :resolves))    "exactly one :resolves datom")
-          (is (= 1 (kinds :resolved-by)) "exactly one :resolved-by datom")
+          (is (= 1 (kinds :related-to))  "exactly one :related-to relation")
+          (is (= 1 (kinds :resolves))    "exactly one :resolves relation")
+          (is (= 1 (kinds :resolved-by)) "exactly one :resolved-by relation")
           (is (= 3 (count rels))         "no duplicates after replay"))))))
 
 ;; ---------------------------------------------------------------------------
-;; Phase 3: Superseded-by directive -- relation pose / retract
+;; Closure commands (Superseded-by:, Duplicate-of:) -- pose, retract, arbitration
 ;; ---------------------------------------------------------------------------
 
 ;; Superseded-by: and Duplicate-of: share one code path
@@ -133,7 +126,7 @@
 
 (deftest closure-command-posts-relation-and-closes
   (doseq [{:keys [syntax kind inverse reason type]} closure-commands]
-    (testing (str syntax ": posts the relation and its inverse, :related-to, and closes the source as " reason)
+    (testing (str syntax ": poses the relation and its inverse, :related-to, and closes the source as " reason)
       (th/with-db [conn]
         (let [_       (mk-report! conn "<tgt@x>" (mk-email! conn "<tgt@x>" "carol@x" #inst "2026-02-02") type)
               src-eid (mk-report! conn "<src@x>" (mk-email! conn "<src@x>" "alice@x" #inst "2026-02-01") type)]
@@ -147,7 +140,7 @@
             (is (= reason (:report/close-reason after)))
             (is (contains? kinds kind))
             (is (contains? kinds inverse))
-            (is (contains? kinds :related-to) ":related-to also posted (cohesion with link-rel!)")))))))
+            (is (contains? kinds :related-to) ":related-to also posed (cohesion with link-rel!)")))))))
 
 (deftest closure-command-rejects-cross-type
   (doseq [{:keys [syntax kind cross-types]} closure-commands
@@ -163,7 +156,7 @@
           (is (nil? (:report/closed (d/pull (d/db conn) [:report/closed] src-eid)))
               "source not closed")
           (is (not (contains? (active-kinds (d/db conn) src-eid) kind))
-              "relation not posted"))))))
+              "relation not posed"))))))
 
 (deftest closure-command-unset-retracts-and-reopens
   (doseq [{:keys [syntax unset kind type]} closure-commands]
@@ -189,12 +182,12 @@
                             (d/db conn) src-eid kind)]
             (is (nil? (:report/closed after)) "source report reopened")
             (is (nil? (:report/close-reason after)) "close-reason cleared")
-            (is (empty? active) "relation no longer active (retracted)")))))))
+            (is (empty? active) "relation retracted")))))))
 
 (deftest not-superseded-with-wrong-mid-is-a-no-op
   (testing "Not superseded-by: <wrong-mid> on a closed (superseded) report
             leaves the relation untouched -- only the explicit mid match
-            retracts."
+            retracts"
     (th/with-db [conn]
       (let [tgt-mid    "<patch-v2@x>"
             other-mid  "<other-patch@x>"
@@ -216,7 +209,7 @@
                        :email/body-text (str "Superseded-by: " tgt-mid "\n")}
             _ (commands/apply-commands! conn src-eid :patch set-email
                                         {} :direct nil)
-            ;; Alice tries to retract with the WRONG mid
+            ;; Alice tries to retract with the wrong mid
             unset-email-eid (mk-email! conn "<unset@x>" "alice@x" #inst "2026-02-04")
             unset-email {:db/id unset-email-eid
                          :email/author-address "alice@x"
@@ -242,7 +235,7 @@
 (deftest not-supersedes-clears-only-the-named-target
   (testing "Not supersedes: <mid> on the superseder retracts only the
             relation with the named report: another report superseded
-            by the same superseder keeps its closure and its relation."
+            by the same superseder keeps its closure and its relation"
     (th/with-db [conn]
       (let [mk-patch (fn [mid author date]
                        (mk-report! conn mid (mk-email! conn mid author date)
@@ -291,9 +284,7 @@
 
 (deftest superseded-by-self-loop-is-recorded
   (testing "Superseded-by: <own-mid> records a :self-loop failure and
-            leaves the report open.  This catches the common pitfall
-            where a new [BUG] reply names its own thread root as the
-            superseder, which would otherwise no-op silently."
+            leaves the report open"
     (th/with-db [conn]
       (let [bug-mid     "<bug-self@x>"
             bug-email   (mk-email! conn bug-mid "alice@x" #inst "2026-04-01")
@@ -323,7 +314,7 @@
 (deftest conflicting-closure-commands-last-wins
   (testing "Superseded-by: and Duplicate-of: in one email both close the
             report, so they are mutually exclusive: the last line wins
-            (same arbitration as repeated lines of one command)."
+            (same arbitration as repeated lines of one command)"
     (doseq [[body expected-reason expected-kind]
             [[(fn [sup dup] (str "Superseded-by: " sup "\n"
                                  "Duplicate-of: "  dup "\n"))
@@ -362,10 +353,10 @@
                 "the overridden line posed nothing")))))))
 
 (deftest closure-commands-on-closed-report-replace-closure
-  (testing "Posing a closure relation on an already-closed report
+  (testing "posing a closure relation on an already-closed report
             replaces the previous closure: reason, credit and relation
             follow the last command received, and the report keeps at
-            most one active closure relation."
+            most one active closure relation"
     (th/with-db [conn]
       (let [mk-bug  (fn [mid author date]
                       (mk-report! conn mid (mk-email! conn mid author date) :bug))
@@ -409,8 +400,8 @@
             "the previous closure relation is retracted")))))
 
 (deftest not-closed-and-closure-pose-in-one-mail
-  (testing "Not closed. combined with a closure pose in the same mail:
-            the closure wins, whatever the line order."
+  (testing "Not closed. combined with a closure pose in the same email:
+            the closure wins, whatever the line order"
     (doseq [body ["Not closed.\nSuperseded-by: <bug-yy@x>\n"
                   "Superseded-by: <bug-yy@x>\nNot closed.\n"]]
       (th/with-db [conn]
@@ -446,8 +437,8 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest revote-replaces-previous-vote
-  (testing "A voter's new vote replaces the previous one; an identical
-            re-vote is a no-op; voters stay independent."
+  (testing "a voter's new vote replaces the previous one; an identical
+            re-vote is a no-op; voters stay independent"
     (th/with-db [conn]
       (let [req-mid "<req-vote@x>"
             r-eid   (mk-report! conn req-mid
@@ -490,7 +481,7 @@
             "each voter keeps their own vote")))))
 
 ;; ---------------------------------------------------------------------------
-;; Phase 4 (partial): Duplicate-of directive
+;; A mid naming any email of a thread reaches its report
 ;; ---------------------------------------------------------------------------
 
 (defn- attach-descendant!
@@ -501,7 +492,7 @@
 (deftest directive-resolves-target-via-descendant
   (testing "Related-to: <descendant-mid> resolves to the containing report
             (parity with thread-lookup: a mid that points at any email
-            in a report's thread reaches that report)."
+            in a report's thread reaches that report)"
     (th/with-db [conn]
       (let [bug-mid       "<bug-root@x>"
             comment-mid   "<bug-comment@x>"
@@ -526,22 +517,19 @@
           (is (some #(or (= bug-eid (:to %))
                          (= bug-eid (:from %)))
                     related)
-              ":related-to was posted toward bug-eid, even though the
+              ":related-to was posed toward bug-eid, even though the
                  cited mid was a descendant of bug-eid, not its root"))))))
 
 ;; ---------------------------------------------------------------------------
-;; Phase 4: R1-R4 -- patch <-> bug auto-credit and propagation
+;; Patch closure: propagation to the bug, credit retraction and transfer
 ;; ---------------------------------------------------------------------------
 
 (defn- read-attrs [db eid attrs]
   (d/pull db attrs eid))
 
 (defn- credit-bug!
-  "Test helper: directly transact auto-credit state on a bug, mirroring
-  what the implicit Acked/Owned mechanism in `apply-commands!` produces
-  when a patch email is processed.  Used to set up the preconditions of
-  R2/R3/R4 assertions without dragging the full digest pipeline into a
-  unit test."
+  "Credit `author-addr` as acker and owner of the bug, as the arrival
+  of the patch email `patch-email-eid` does."
   [conn bug-eid patch-email-eid author-addr]
   (d/transact! conn [{:db/id bug-eid
                       :report/acked patch-email-eid
@@ -549,17 +537,13 @@
                       :report/owned patch-email-eid
                       :report/owned-address (str/lower-case author-addr)}]))
 
-;; R1 (auto-credit on patch creation) is now handled by the implicit
-;; Acked/Owned mechanism in apply-commands! and covered by integration
-;; tests in digest_test.clj (fixtures 204-205 for the credit path,
-;; 206-207 for garde-fou A, 208-209 for the :patch-triggers? gate,
-;; 210 for the report-type gate).  The unit tests below focus on
-;; R2/R3/R4 (closure propagation, cancel retraction, supersession
-;; transfer), which still need explicit setup of the bug's credit
-;; state via `credit-bug!`.
+;; The credit a patch earns on arrival is covered by
+;; digest_test/a-patch-in-reply-credits-its-sender-on-the-bug.  The
+;; tests below set the bug's credit by hand (`credit-bug!`) and check
+;; closure propagation, cancel retraction and supersession transfer.
 
 (deftest r2-resolved-propagates-to-bug
-  (testing "R2: Closed. (=:resolved) on patch closes the bug too"
+  (testing "Closed. (:resolved) on a patch closes the bug too"
     (th/with-db [conn]
       (let [bug-email   (mk-email! conn "<bug@x>" "alice@x" #inst "2026-04-01")
             bug-eid     (mk-report! conn "<bug@x>" bug-email :bug)
@@ -584,11 +568,11 @@
                                        [:report/closed :report/close-reason])]
           (is (some? (:report/closed patch-state)) "patch is closed")
           (is (= :resolved (:report/close-reason patch-state)))
-          (is (some? (:report/closed bug-state))   "bug auto-closed (R2)")
+          (is (some? (:report/closed bug-state))   "bug closed by propagation")
           (is (= :resolved (:report/close-reason bug-state))))))))
 
 (deftest r3-cancelled-retracts-auto-credits
-  (testing "R3: Cancelled. on auto-creditor patch retracts acked/owned on bug"
+  (testing "Cancelled. on the crediting patch retracts acked/owned on the bug"
     (th/with-db [conn]
       (let [bug-email   (mk-email! conn "<bug@x>" "alice@x" #inst "2026-04-01")
             bug-eid     (mk-report! conn "<bug@x>" bug-email :bug)
@@ -617,7 +601,7 @@
           (is (nil? (:report/owned-address bug-state))))))))
 
 (deftest r3-manual-setter-preserved
-  (testing "R3: existing manual setter is NOT touched when patch is cancelled"
+  (testing "a manual setter is not touched when the patch is cancelled"
     (th/with-db [conn]
       (let [bug-email   (mk-email! conn "<bug@x>" "alice@x" #inst "2026-04-01")
             bug-eid     (mk-report! conn "<bug@x>" bug-email :bug)
@@ -631,8 +615,8 @@
                              :email/source "test"}
             patch-eid   (mk-report! conn "<patch@x>" (:db/id patch-email-map) :patch)
             _ (#'digest/link-rel! conn patch-eid :patch patch-email-map [bug-eid])
-            ;; Implicit credit would have respected garde-fou A; here we
-            ;; simulate it by only crediting acked (owned stays Carol's).
+            ;; A patch arrival keeps an owner already set: credit acked
+            ;; only (owned stays Carol's).
             _ (d/transact! conn [{:db/id bug-eid
                                   :report/acked (:db/id patch-email-map)
                                   :report/acked-address "bob@x"}])
@@ -651,7 +635,7 @@
               "Carol still owns (manual setter preserved through patch cancel)"))))))
 
 (deftest r4-supersede-transfers-ownership
-  (testing "R4: P2 supersedes P1 => auto-ownership transfers to P2's author"
+  (testing "P2 supersedes P1 => auto-ownership transfers to P2's author"
     (th/with-db [conn]
       (let [bug-email (mk-email! conn "<bug@x>" "alice@x" #inst "2026-04-01")
             bug-eid   (mk-report! conn "<bug@x>" bug-email :bug)
@@ -689,9 +673,9 @@
               "P2 inherited the :resolves link to bug"))))))
 
 (deftest credits-move-only-for-the-patch-that-earned-them
-  (testing "Cancelling or superseding patch A leaves the credit patch B
+  (testing "cancelling or superseding patch A leaves the credit patch B
             earned on the same bug: a credit is the earning patch's to
-            move, not any resolving patch's."
+            move, not any resolving patch's"
     (th/with-db [conn]
       (let [bug-eid  (mk-report! conn "<bug@x>"
                                  (mk-email! conn "<bug@x>" "alice@x" #inst "2026-04-01") :bug)
@@ -728,7 +712,7 @@
           (is (= "carol@x" (:report/owned-address (credit)))))))))
 
 (deftest r4-chain-of-supersession
-  (testing "R4 chain: P1 => P2 => P3, ownership ends up with P3's author"
+  (testing "chain P1 => P2 => P3: ownership ends up with P3's author"
     (th/with-db [conn]
       (let [bug-email (mk-email! conn "<bug@x>" "alice@x" #inst "2026-04-01")
             bug-eid   (mk-report! conn "<bug@x>" bug-email :bug)
@@ -770,7 +754,7 @@
               "after chain of supersession, ownership is at P3 (Eve)"))))))
 
 (deftest link-rel!-related-to-canonical
-  (testing ":related-to between two reports stored canonically (single datom)"
+  (testing ":related-to between two reports stored canonically (single relation)"
     (th/with-db [conn]
       (let [a-email   (mk-email! conn "<A@x>" "alice@x" #inst "2026-01-01")
             a-eid     (mk-report! conn "<A@x>" a-email :bug)
@@ -778,26 +762,24 @@
                          :email/author-address "bob@x"
                          :email/date-sent #inst "2026-01-02"}
             b-eid     (mk-report! conn "<B@x>" (:db/id b-email-map) :bug)
-            ;; Both directions of pose should canonicalize to a single datom
+            ;; B to A, then A to B (carried by another email): one canonical :rel/id
             _ (#'digest/link-rel! conn b-eid :bug b-email-map [a-eid])
-            ;; Now post the reverse direction with a different "child":
             c-email-map {:db/id (mk-email! conn "<C@x>" "carol@x" #inst "2026-01-03")
                          :email/author-address "carol@x"
                          :email/date-sent #inst "2026-01-03"}
-            ;; Re-pose B->A (reverse) explicitly:
             _ (#'digest/link-rel! conn a-eid :bug c-email-map [b-eid])
             rels (d/q '[:find ?id
                         :where [?r :rel/kind :related-to] [?r :rel/id ?id]]
                       (d/db conn))]
         (is (= 1 (count rels))
-            "single :related-to datom regardless of pose order")))))
+            "single :related-to relation regardless of pose order")))))
 
 ;; ---------------------------------------------------------------------------
-;; Related-to: directive
+;; Related-to: command
 ;; ---------------------------------------------------------------------------
 
 (deftest related-to-directive-posts-relation
-  (testing "Related-to: <mid> posts an active :related-to without closing"
+  (testing "Related-to: <mid> poses an active :related-to without closing"
     (th/with-db [conn]
       (let [src-mid    "<a@x>"
             tgt-mid    "<b@x>"
@@ -819,9 +801,9 @@
           (is (nil? (:report/closed src-after))
               "Related-to does not close the source")
           (is (contains? kinds :related-to)
-              ":related-to is posted")
+              ":related-to is posed")
           (is (= 1 (count (filter #(= :related-to (:kind %)) rels)))
-              "single canonical :related-to datom"))))))
+              "single canonical :related-to relation"))))))
 
 (deftest related-to-directive-cross-type-allowed
   (testing "Related-to: accepts any pair of types (no actionable constraint)"
@@ -842,10 +824,10 @@
         (is (some #(and (= :related-to (:kind %))
                         (= #{bug-eid ann-eid} #{(:from %) (:to %)}))
                   (get-relations (d/db conn) bug-eid))
-            "bug<->announcement related-to posted between the two")))))
+            ":related-to posed between the bug and the announcement")))))
 
 (deftest related-to-directive-multiple-targets
-  (testing "Multiple Related-to: lines in one email post several links"
+  (testing "several Related-to: lines in one email pose several relations"
     (th/with-db [conn]
       (let [src-eid    (mk-report! conn "<src@x>"
                                    (mk-email! conn "<src@x>" "alice@x" #inst "2026-03-01")
@@ -866,7 +848,7 @@
         (let [rels (filter #(= :related-to (:kind %))
                            (get-relations (d/db conn) src-eid))]
           (is (= 2 (count rels))
-              "two distinct :related-to datoms posted"))))))
+              "two distinct :related-to relations posed"))))))
 
 (deftest not-related-to-directive-retracts
   (testing "Not related-to: <mid> retracts the active :related-to"
@@ -878,7 +860,6 @@
             _          (mk-report! conn tgt-mid
                                    (mk-email! conn tgt-mid "bob@x" #inst "2026-03-02")
                                    :bug)
-            ;; Pose first via the directive itself
             pose-eid   (mk-email! conn "<pose@x>" "carol@x" #inst "2026-03-03")
             pose-email {:db/id pose-eid
                         :email/author-address "carol@x"
@@ -886,7 +867,6 @@
                         :email/body-text (str "Related-to: " tgt-mid "\n")}
             _          (commands/apply-commands! conn src-eid :bug pose-email
                                                   {} :direct nil)
-            ;; Then retract via Not related-to:
             ret-eid    (mk-email! conn "<ret@x>" "carol@x" #inst "2026-03-04")
             ret-email  {:db/id ret-eid
                         :email/author-address "carol@x"
@@ -906,7 +886,6 @@
             src-eid    (mk-report! conn src-mid
                                    (mk-email! conn src-mid "alice@x" #inst "2026-03-01")
                                    :bug)
-            ;; Close the source first
             _          (d/transact! conn [{:db/id src-eid
                                             :report/closed (mk-email! conn "<close@x>"
                                                                        "alice@x"
@@ -932,7 +911,7 @@
           (is (= :resolved (:report/close-reason src-after))
               "close-reason unchanged")
           (is (some :active? rels)
-              ":related-to is posted even on a closed report"))))))
+              ":related-to is posed even on a closed report"))))))
 
 (deftest pose-if-absent-reactivates-after-retract
   (testing "re-posing a retracted relation reactivates it iff dated after the retraction"
@@ -956,7 +935,7 @@
         (is (nil? (rel/pose-if-absent!
                    conn (assoc base :setter "alice@x" :email-eid e1
                                :posed-at #inst "2026-01-01")))
-            "a pose dated before the retraction does NOT reactivate (replay safety)")
+            "a pose dated before the retraction does not reactivate (replay safety)")
         (is (every? (complement :active?)
                     (get-relations (d/db conn) r1))
             "relation still retracted after the out-of-order pose")

@@ -34,8 +34,8 @@
 (defn within-last-year? [inst]
   (when inst (> (.getTime inst) (- (now-ms) one-year-ms))))
 
-;; days-between (integer, shared) is in bone.common.
-;; This variant returns fractional days for statistical averaging.
+;; Fractional days, for statistical averaging (bone.common/days-between
+;; returns whole days).
 (defn- days-between-frac [a b]
   (when (and a b)
     (/ (Math/abs (- (.getTime b) (.getTime a)))
@@ -64,7 +64,7 @@
         ffirst (or 0))))
 
 (defn all-participants
-  "Fetch all participant entities from the database."
+  "Fetch [email source since] tuples for every participant, all sources."
   [db]
   (dq '[:find ?email ?source ?since
          :where
@@ -74,7 +74,8 @@
        db))
 
 (defn all-contributors
-  "Fetch participants who have submitted code (contributor-since is set)."
+  "Fetch [email source contributor-since] tuples for the participants
+  who have submitted code, all sources."
   [db]
   (dq '[:find ?email ?source ?since
          :where
@@ -205,7 +206,7 @@
   "Top N openers in the last 12 months.
   Addresses are normalized to lower-case to collapse case-only variants
   (e.g. `Morgan.J.Smith@...` vs `morgan.j.smith@...`).  When `mailmap`
-  (`{email-lc -> canonical-name}`) maps the address, the canonical name
+  (`{email-lc => canonical-name}`) maps the address, the canonical name
   is used both as the group key and as the displayed `:name`, so a
   single contributor posting from multiple addresses appears once."
   [reports n mailmap]
@@ -392,8 +393,6 @@
 ;; data.org rendering
 ;; ---------------------------------------------------------------------------
 
-;; parse-org-table is provided by bone.html-bb (shared with bone.docs-bb).
-
 (defn- strip-dead-data-links
   "Remove individual org links [[target][label]] whose file does not exist.
   Cleans up leftover separators (', ')."
@@ -435,9 +434,8 @@
 ;; HTML assembly
 ;; ---------------------------------------------------------------------------
 
-;; View model: KPIs and chart specs, derived from the computed stats.
-;; These are written into stats.json (alongside the raw numbers) and the
-;; client builds the DOM from them, so data.html itself carries no data.
+;; View model: KPIs and chart specs, derived from the computed stats
+;; and written into stats.json alongside the raw numbers.
 
 (defn view-kpis
   "Ordered KPI cards as {:v value :l label :s sub?} maps, nil-filtered."
@@ -529,19 +527,16 @@
   current maintainers."
   [out-file db source-name maintainers reports]
   (let [stats   (compute-stats reports db source-name maintainers)
-        ;; Bundle the data.html view model (KPI cards + chart specs)
-        ;; into stats.json so the data.html shell can render entirely
-        ;; client-side; raw stat keys remain for other consumers.
+        ;; The data.html view model; the raw stat keys stay for other
+        ;; consumers.
         payload (assoc stats :kpis   (view-kpis stats)
                              :charts (view-charts stats))]
     (spit out-file (json/generate-string payload {:pretty true}))
     (log/info "Wrote" out-file "(JSON," (count reports) "reports)")))
 
 (defn write-data-html!
-  "Write the data.html shell under `base-dir`: no stats are read here,
-  bone-stats.js fetches stats.json (discovered via meta.json) and
-  fills the page in.  Run after the data files, which the shell
-  links to when they exist."
+  "Write the data.html shell under `base-dir` (see `render-shell`).
+  Run after the data files, which the shell links to when they exist."
   [out-file base-dir source-name source-cfg]
   (spit-html out-file (render-shell base-dir source-name
                                     (select-keys source-cfg [:website :base-url])))

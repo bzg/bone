@@ -50,13 +50,13 @@
     (is (false? (r/valid-pose? :resolves 1 2 :patch :ann))
         "non-actionable target rejected")
     (is (false? (r/valid-pose? :resolves 1 2 :patch :patch))
-        "patch->patch rejected (would auto-credit cover letter from its own series)")
+        "patch resolving patch rejected (would auto-credit cover letter from its own series)")
     (is (false? (r/valid-pose? :resolves 1 2 :bug :patch))
         "bug source rejected (use :resolved-by for the reverse direction)")
     (is (true?  (r/valid-pose? :resolved-by 1 2 :bug :patch)))
     (is (true?  (r/valid-pose? :resolved-by 1 2 :request :patch)))
     (is (false? (r/valid-pose? :resolved-by 1 2 :patch :patch))
-        "patch->patch rejected on the inverse direction too"))
+        "patch resolving patch rejected on the inverse direction too"))
   (testing ":related-to accepts any type"
     (is (true?  (r/valid-pose? :related-to 1 2 :ann :release)))
     (is (true?  (r/valid-pose? :related-to 1 2 :bug :patch))))
@@ -70,7 +70,7 @@
   (let [tx (r/pose-tx {:from-eid 10 :to-eid 20 :kind :resolves
                        :setter "BOB@example.com" :email-eid 99
                        :posed-at #inst "2026-05-09" :value nil})]
-    (is (= 2 (count tx)) "two datoms for asymmetric kind")
+    (is (= 2 (count tx)) "two entities for an asymmetric kind")
     (is (= "10:resolves:20"    (:rel/id (first tx))))
     (is (= "20:resolved-by:10" (:rel/id (second tx))))
     (is (= "bob@example.com" (:rel/setter (first tx)))
@@ -86,9 +86,9 @@
         tx-ba (r/pose-tx {:from-eid 20 :to-eid 10 :kind :related-to
                           :setter "alice@x" :email-eid 99
                           :posed-at #inst "2026-05-09" :value nil})]
-    (is (= 1 (count tx-ab)) "one datom for symmetric kind")
+    (is (= 1 (count tx-ab)) "one entity for a symmetric kind")
     (is (= (:rel/id (first tx-ab)) (:rel/id (first tx-ba)))
-        "A->B and B->A produce same canonical :rel/id")))
+        "A to B and B to A produce the same canonical :rel/id")))
 
 (deftest pose-tx-with-value-test
   (let [tx (r/pose-tx {:from-eid 10 :to-eid 20 :kind :supersedes

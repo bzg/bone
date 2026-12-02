@@ -64,7 +64,7 @@
   :encl #{eids} :email-eid eid-or-nil} -- :root when `h` is a report's
   own message-id, :encl the reports counting that email among their
   descendants, :email-eid the stored email itself.  Resolution via
-  bone.lookup, descendant join eid-bound (see the bone.lookup ns
+  `bone.lookup`, descendant join eid-bound (see the `bone.lookup` ns
   docstring)."
   [db h]
   (let [as-root (lookup/report-eid-by-hash db h)
@@ -112,7 +112,7 @@
       acc)))
 
 (defn thread-step
-  "Pure arbitration of one ancestor mid during `thread-lookup`, walked
+  "Pure: arbitration of one ancestor mid during `thread-lookup`, walked
   nearest-first.  `state` is {:all #{eids} :nearest nil-or-#{eids}
   :cand nil-or-#{eids}} -- :cand holds the enclosing reports of the
   closest hit while no root has decided.  `hit` is `reports-by-hash`'s
@@ -175,7 +175,6 @@
           e     (d/entid db [:participant/key k])
           since (or date-sent (Date.))]
       (cond
-        ;; Already a participant -- only act if we need to stamp contributor-since.
         e
         (when (and contributor?
                    (not (d/q '[:find ?d . :in $ ?e
@@ -201,15 +200,16 @@
 (defn report-entity
   "Build the entity map for a new report from email data.
   Patches are stored here, at creation: they depend only on the email's
-  own content, so a reply flagged :email/pending-thread? (Phase 4
-  skipped) still surfaces them immediately instead of waiting for the
+  own content, so a reply flagged :email/pending-thread? (Phases 3-4
+  deferred) still surfaces them immediately instead of waiting for the
   TTL flush."
   [email-eid message-id report-info email-date email now]
   (let [attachments (:email/attachments email)
         body-text   (common/email-body-text email)
-        ;; ICS is only ever exported for announcements (see bone-export
-        ;; dump-events*), so the flag stays false elsewhere rather than
-        ;; recording ICS we will never publish.
+        ;; ICS is only ever exported for announcements (see
+        ;; `ics-announcements` in scripts/bone-export.clj), so the flag
+        ;; stays false elsewhere rather than recording ICS we will never
+        ;; publish.
         has-ics     (and (= :announcement (:type report-info))
                          (or (ics/has-ics-attachment? attachments)
                              (ics/has-inline-ics? body-text)))
@@ -266,11 +266,9 @@
                                                     :to-eid   parent-eid
                                                     :kind     kind}))]
     (doseq [[parent-eid parent-type] parents]
-      ;; :related-to (neutral, all type combinations)
       (when (rel/valid-pose? :related-to new-report-eid parent-eid
                              new-report-type parent-type)
         (pose! parent-eid :related-to))
-      ;; :resolves (patch -> bug/request only)
       (when (rel/valid-pose? :resolves new-report-eid parent-eid
                              new-report-type parent-type)
         (pose! parent-eid :resolves)))))
@@ -325,10 +323,8 @@
 (defn- open-patch-eids-by-sender
   "Open :patch reports from `from-addr`, excluding `report-eid`.
   Address comparison is case-insensitive: the attr is stored verbatim
-  and some senders vary the casing between messages.  A candidate pool
-  that callers narrow via `shares-common-ancestor?` -- same sender
-  alone is too weak (unrelated patches can share a sender and a
-  generic subject)."
+  and some senders vary the casing between messages.  Only a candidate
+  pool: see `supersede-candidate-eids`."
   [db report-eid from-addr]
   (when from-addr
     (d/q '[:find [?r ...]
@@ -358,9 +354,7 @@
   new email's `ancestor-mid-closure`, passed in since it is the same for
   every candidate) trace back to a common message -- even on different
   thread branches (v2 replies to v1, v3 replies to a review of v1: no
-  direct v2<->v3 link, but both close over v1).  This is what keeps the
-  `open-patch-eids-by-sender` broadening from conflating two unrelated
-  patches that merely share a sender and subject."
+  direct link between v2 and v3, but both close over v1)."
   [db email-closure candidate-eid]
   (when-let [cand-email (some-> (d/pull db '[{:report/email
                                               [:email/message-id
@@ -440,7 +434,8 @@
 (defn- supersede-candidate-eids
   "Auto-supersession targets for a new patch: thread-adjacent reports
   (`nearest-report-eids`) plus open same-sender patches sharing a common
-  thread ancestor with `email`."
+  thread ancestor with `email`.  Same sender alone is too weak:
+  unrelated patches can share a sender and a generic subject."
   [db report-eid email nearest-report-eids]
   (let [sender-wide   (open-patch-eids-by-sender
                        db report-eid (:email/author-address email))
@@ -457,7 +452,7 @@
   when the subject normalizes to nothing, patch identifiers stand in.
   Version guard: a candidate that is a later revision than the new
   patch is spared (a re-ingested old v1 or v2 must not close the live
-  v3); see later-revision?."
+  v3); see `later-revision?`."
   [conn report-eid report-info email candidate-eids]
   (let [new-subj    (normalize-subject (:email/subject email))
         new-version (:version report-info)
@@ -468,7 +463,6 @@
         match?      (fn [r]
                       (let [r-idents (patch-idents r)]
                         (and
-                         ;; Version-order guard (see docstring).
                          (not (later-revision? new-version new-date r))
                          (if new-subj
                            (and (= new-subj
@@ -476,7 +470,8 @@
                                     (get-in r [:report/email :email/subject])))
                                 ;; ... but veto plainly different patches.
                                 (not (patch-idents-conflict? new-idents r-idents)))
-                           ;; No subject signal: require identical idents.
+                           ;; No subject signal: both sides need idents,
+                           ;; with one in common.
                            (and (seq new-idents) (seq r-idents)
                                 (not (patch-idents-conflict? new-idents r-idents)))))))]
     (doseq [rid candidate-eids
@@ -562,10 +557,11 @@
     (cond-> #{}
       (seq parent-eids)                                       (conj :link-related)
       (and (= :release rtype) (:version report-info))        (conj :close-changes)
-      ;; No (seq nearest-eids) gate: `supersede-candidate-eids` also
-      ;; reaches same-sender patches sharing a common thread ancestor
-      ;; when no ancestor is a report (e.g. v1 posted under a
-      ;; non-report mail, v2 on another branch of the same thread).
+      ;; Any patch, even without a nearest report:
+      ;; `supersede-candidate-eids` also reaches same-sender patches
+      ;; sharing a common thread ancestor when no ancestor is a report
+      ;; (e.g. v1 posted under a non-report email, v2 on another branch
+      ;; of the same thread).
       (= :patch rtype)                                        (conj :close-superseded-thread)
       (and (= :patch rtype) (:patch-seq report-info))         (conj :manage-series)
       ;; :auto-series is patch-only: a synthetic series only makes
@@ -629,7 +625,6 @@
             (record-creation-denial! conn source-name from-addr email report-info decision))
           [nil report-info])
 
-      ;; nil -- no report detected
       [nil report-info])))
 
 (defn- attach-as-descendant!
@@ -680,9 +675,7 @@
   "Open successors of a report closed as :superseded, following the
   active :supersedes chain forward (:rel/from = old, :rel/to = new).
   Empty when `rid` is open, closed for another reason, or every
-  successor is closed.  Cycle-safe.  Series restarts close reports
-  without posing :supersedes relations, so those closures are not
-  traversable here."
+  successor is closed.  Cycle-safe."
   [db rid]
   (loop [stack [rid], seen #{}, heads []]
     (if-let [r (peek stack)]
@@ -710,8 +703,8 @@
 
 (defn- apply-commands-on-nearest!
   "Apply commands to the nearest reports of a reply, record the
-  author as participant on any match, and
-  broadcast cover-letter commands to their series.  `line-filter` is
+  author as participant on any match, and broadcast cover-letter
+  commands to their series.  `line-filter` is
   forwarded to `apply-commands!`.  Reports auto-superseded since the
   reply's branch forked (a revision may live on a sibling branch) are
   expanded with the open heads of their supersession chain, so the
@@ -739,7 +732,7 @@
 
 (defn- nearest-root-report
   "Walk `email`'s ancestor mids nearest-first; eid of the first one
-  that is a report's own message-id, or nil.  Unlike thread-lookup's
+  that is a report's own message-id, or nil.  Unlike `thread-lookup`'s
   :nearest, never resolves to reports whose thread the reply merely
   crosses (e.g. the cover letter of a patch).  Ancestors of
   stored-but-reportless intermediates are spliced in (bounded)."
@@ -755,9 +748,8 @@
 (defn- collect-trailers!
   "Store the git person trailers of a pure reply on the patch report
   it replies to, broadcasting from a cover letter to the series
-  patches (b4 semantics).  Report-creating emails are excluded (a
-  patch must not leak its own Signed-off-by upthread).  Set
-  semantics: duplicates and replays collapse."
+  patches (b4 semantics).  Set semantics: duplicates and replays
+  collapse."
   [conn email]
   (when-let [trailers (seq (common/extract-trailers (common/email-body-text email)))]
     (let [db     (d/db conn)
@@ -804,7 +796,8 @@
   known ancestor anchors the thread (public-inbox style), and a client
   setting References without In-Reply-To waits for an ancestor instead
   of being misfiled as a root.  An undigested ancestor does not count
-  (its report may not exist yet): its digest will rescue the email."
+  (its report may not exist yet): its digest will rescue the email.
+  A pending ancestor counts: `defer-pending!` stamps it digested."
   [db email]
   (let [ancestors (ancestor-mids email)]
     (or (empty? ancestors)
@@ -813,14 +806,15 @@
                        ancestors)))))
 
 ;; In-memory pending index: ancestor-mid-hash => #{pending eids}.  A
-;; value join on the hash attr is forbidden (see bone.lookup) and
-;; scanning every pending email once per processed email is quadratic
-;; during an initial build, so the sole DB writer (this JVM daemon;
-;; bb scripts are read-only) mirrors the pending set in memory.  The
-;; index is seeded lazily from the DB and reseeded when the
-;; connection changes (tests open fresh DBs).  Entries can only go
-;; stale towards false positives (an eid whose flag was cleared);
-;; `retry-pending-in-shared-thread!` re-checks the flag on pull.
+;; value join on the hash attr is forbidden (see the `bone.lookup` ns
+;; docstring) and scanning every pending email once per processed
+;; email is quadratic during an initial build, so the sole DB writer
+;; (this JVM daemon; bb scripts are read-only) mirrors the pending set
+;; in memory.  The index is seeded lazily from the DB and reseeded
+;; when the connection changes (tests open fresh DBs).  Entries can
+;; only go stale towards false positives (an eid whose flag was
+;; cleared); `retry-pending-in-shared-thread!` re-checks the flag on
+;; pull.
 (defonce ^:private pending-index (atom nil))  ; {:conn c :index {hash #{eid}}}
 
 (defn- seed-pending-index
@@ -871,16 +865,16 @@
 
 (defn- dispatch-commands!
   "Route commands carried by `email` between the new report and the
-  nearest thread parents.  A mail without author address carries no
+  nearest thread parents.  An email without author address carries no
   command: every update is credited to an address.
-  - Mail opening a report outside any report's thread: its
+  - Email opening a report outside any report's thread: its
     annotations apply to the new report; its triggers are ignored (a
-    state change never acts on the mail carrying it).
+    state change never acts on the email carrying it).
   - Pure reply: every command applies to the nearest report.
   - Reply opening a new report (e.g. fresh `[BUG] ...` as `Re:` of a
-    discussion): carrier-eligible relation lines (Supersedes:,
-    Related-to:) land on the *new* report; everything else still flows
-    to the thread parent."
+    discussion): the `commands/carrier-eligible-ids` lines
+    (Supersedes:, Related-to:) land on the *new* report; everything
+    else still flows to the thread parent."
   [conn email report-eid report-type nearest-eids from-addr
    source-name source-map delivery]
   (let [creates-report? (some? report-eid)
@@ -921,7 +915,9 @@
 
 (defn- defer-pending!
   "Phases 3-4 deferred: flag the email pending and index it under
-  its ancestors.  Digests are serialized (see the ns docstring), so no
+  its ancestors.  Also stamps :email/digested-at: Phase 2 ran, the
+  catch-up must not present the email again, and it anchors its own
+  replies.  Digests are serialized (see the ns docstring), so no
   ancestor can land between the anchor check and this flag."
   [conn email]
   (let [eid (:db/id email)]
@@ -973,14 +969,17 @@
     (mark-digested-and-rescue! conn eid email was-pending? source-map sources)))
 
 (defn process-email!
-  "Process a stored email: classify source, detect report, thread,
-  apply commands, manage series.
-  When no ancestor mid is in the DB, Phases 3-4 are skipped and the
-  email is flagged :email/pending-thread? true -- a later arrival or
-  the TTL flush will retry.
+  "Process a stored email.  Phases: 1 source resolution, 2 report
+  detection and creation, 3 threading, commands and trailers, 4
+  post-creation hooks (relations, auto-close, series).
+  When the email names ancestors and none is digested yet (see
+  `thread-anchorable?`), Phases 3-4 are deferred and the email is
+  flagged :email/pending-thread? true -- a later arrival or the TTL
+  flush will retry.
   Opts:
     :force-thread?   -- bypass the pending-thread guard (TTL flush)
-    :resolved-source -- pre-classified {:src-name :delivery}, skips re-resolving."
+    :resolved-source -- pre-classified {:src-name :delivery}, skips
+                        re-resolving."
   ([conn source-map sources email] (process-email! conn source-map sources email {}))
   ([conn source-map sources email {:keys [force-thread? resolved-source]}]
    (let [message-id   (:email/message-id email)
@@ -1017,7 +1016,7 @@
            (tracking/mark-modified! conn)))))))
 
 (defn- try-pending!
-  "Run process-email! on pending email `eid`, unless its flag was
+  "Run `process-email!` on pending email `eid`, unless its flag was
   cleared meanwhile.  A failure is logged and leaves the email pending
   for the flush: an email that keeps failing must not fail its
   rescuers nor the flush."
@@ -1043,21 +1042,18 @@
     (when (seq hashes)
       (let [index    (pending-index-map! conn)
             pendings (into #{} (mapcat #(get index %)) hashes)]
-        ;; A recursive rescue triggered by an earlier iteration may have
-        ;; already processed an email and cleared its flag -- and the
-        ;; index only goes stale that way: try-pending! re-checks it.
         (doseq [pending-eid pendings]
           (try-pending! conn source-map sources pending-eid
                         (str "Retrying pending email (triggered by " own-mid "):")
                         {}))))))
 
 ;; ---------------------------------------------------------------------------
-;; TTL flush -- force-process pending emails older than max-age-days
+;; TTL flush
 ;; ---------------------------------------------------------------------------
 
 (defn flush-stale-pending!
   "Force-process pending emails older than `max-age-days`.  Returns
-  the count of flushed emails."
+  the number of stale pending emails attempted."
   [conn source-map sources max-age-days]
   (let [cutoff   (Date. (- (System/currentTimeMillis)
                            (* max-age-days 24 60 60 1000)))
@@ -1070,10 +1066,6 @@
     (when (seq pendings)
       (log/info "Flushing" (count pendings)
                 "stale pending email(s) older than" max-age-days "day(s)"))
-    ;; Keep the pending flag set: process-email! retracts it itself, which
-    ;; leaves the email retriable at the next flush if processing throws.
-    ;; A rescue triggered by an earlier iteration may have already
-    ;; processed an email and cleared its flag: try-pending! skips it.
     (doseq [eid pendings]
       (try-pending! conn source-map sources eid "TTL-flush" {:force-thread? true}))
     (count pendings)))

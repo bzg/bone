@@ -2,27 +2,28 @@
 // Copyright (c) 2026 Bastien Guerry <bzg@gnu.org>
 // SPDX-License-Identifier: MPL-2.0
 //
-// Port of gnaw.el's search: the query compiles once into predicates
-// (one per token), `|' separates OR clauses, spaces separate AND
-// tokens, double quotes protect both.  Kept DOM-free so the
-// conformance tests (test/bone-search-conformance.js) run it under
-// node; the HTML shell (scripts/bone-index.clj) inlines it right
-// before bone-index.js, which consumes the same globals.
+// Port of gnaw.el's query engine (the functions mirror gnaw--query-*):
+// the query compiles once into predicates (one per token), `|'
+// separates OR clauses, spaces separate AND tokens, double quotes
+// protect both.  Kept DOM-free so the conformance tests
+// (test/bone-search-conformance.js) run it under node; the HTML shell
+// (scripts/bone/index_bb.clj) inlines it right before bone-index.js,
+// which consumes the same globals.
 //
 // Syntax, kept in sync with gnaw.el and docs-tpl.org:
 //   clause  = token token ...        (space = AND, `|' between clauses = OR)
 //   token   = [-]key:value | [-]bare-word | "quoted subject phrase"
-//   value   = alt,alt,...            (comma = OR; a "…" or /re/ value
+//   value   = alt,alt,...            (comma = OR; a "..." or /re/ value
 //                                     stays whole and may contain commas)
 //   keys    = from/f subject/s similar topic/T source/S type/t
-//             priority/p mid/m acked/a owned/o closed/c urgent/u
+//             priority/p message-id/mid/m acked/a owned/o closed/c urgent/u
 //             important/i flags/F att/attributes/A date/d deadline/D
 //             expired/e
 // A bare word (or unknown key) searches the subject.  An empty value
 // matches nothing, whatever the key.  type:, flags: and att: are
-// closed sets compared literally: no *, "…" or /re/ there.
+// closed sets compared literally: no *, "..." or /re/ there.
 
-/* ── Date helpers ────────────────────────────────────────────── */
+/* ---- Date helpers ---- */
 
 function localDate(d) {
   var y = d.getFullYear();
@@ -62,7 +63,7 @@ function parseIsoDate(dateRaw) {
   return '';
 }
 
-/* ── Tokenizer ───────────────────────────────────────────────── */
+/* ---- Tokenizer ---- */
 
 // Split RAW into clauses of tokens: `|' = OR, space = AND, both losing
 // their meaning between double quotes, so subject:"a b" stays one
@@ -86,7 +87,7 @@ function parseQuery(raw) {
   return clauses;
 }
 
-/* ── Value forms ─────────────────────────────────────────────── */
+/* ---- Value forms ---- */
 
 // The inner text of a "quoted" (or /slashed/) value, or null.
 function quotedValue(v) {
@@ -105,13 +106,13 @@ function queryVals(val) {
   return val.split(',').filter(Boolean);
 }
 
-/* ── Matchers ────────────────────────────────────────────────── */
+/* ---- Matchers ---- */
 // Every matcher takes a lowercased field string ('' when unset); the
 // prepared report fields are lowercased once at load time.
 
 // Port of gnaw--query-text-matcher: NEEDLE `*' matches any non-empty
 // field; /re/ is a case-insensitive regexp (JS dialect), invalid = no
-// match; "…" is literal, `*' and slashes included; anything else is a
+// match; "..." is literal, `*' and slashes included; anything else is a
 // case-insensitive substring.  An empty NEEDLE matches nothing.
 function textMatcher(needle) {
   if (needle === '*') return function(s) { return s !== ''; };
@@ -247,7 +248,7 @@ function subjectMatcher(needle) {
   return function(rpt) { return m(rpt.subject); };
 }
 
-/* ── Token compilation ───────────────────────────────────────── */
+/* ---- Token compilation ---- */
 
 // Compile an unquoted, unnegated token into a predicate on a prepared
 // report.  Port of gnaw--query-compile-key; keys are case-sensitive
@@ -341,7 +342,6 @@ function compileKey(token) {
 // Compile a token, handling `-' (the negation covers the whole token,
 // comma alternatives included) and fully quoted tokens (a literal
 // subject search: a colon inside the quotes is not a key separator).
-// Port of gnaw--query-compile-token.
 function compileToken(token) {
   if (token.length > 1 && token[0] === '-') {
     var inner = compileToken(token.substring(1));
@@ -380,14 +380,14 @@ function compileQuery(raw) {
   });
 }
 
-// A report matches CLAUSES when some clause's predicates all hold; an
-// empty query (no clause) matches everything.  This is the matching
-// semantics itself: the page's matchReport and the conformance tests
-// must both go through it.
 function clauseMatches(rpt, clause) {
   return clause.preds.every(function(p) { return p(rpt); });
 }
 
+// A report matches CLAUSES when some clause's predicates all hold; an
+// empty query (no clause) matches everything.  This is the matching
+// semantics itself: the page's matchReport and the conformance tests
+// must both go through it.
 function matchClauses(rpt, clauses) {
   return clauses.length === 0 || clauses.some(function(c) {
     return clauseMatches(rpt, c);
@@ -398,15 +398,16 @@ function clausesIncludeClosed(clauses) {
   return clauses.some(function(c) { return c.includeClosed; });
 }
 
-/* ── Report search fields ────────────────────────────────────── */
+/* ---- Report search fields ---- */
 
 var _relationKinds = ['resolves', 'resolved-by', 'supersedes',
                       'superseded-by', 'duplicates', 'duplicated-by',
                       'related-to'];
 
-// The fields the compiled predicates read, extracted from a raw
-// reports.json entry and lowercased once.  bone-index.js merges them
-// into its prepared reports; the conformance tests build them directly.
+// The fields the compiled predicates read, extracted from a raw report
+// entry of all-open.json / all-closed.json and lowercased once.
+// bone-index.js merges them into its prepared reports; the conformance
+// tests build them directly.
 // att mirrors the gnaw.el Att column, sans spaces: awaiting (.),
 // related (~), then one attachment glyph -- + one patch, x several,
 // @ calendar events, # plain-text files.

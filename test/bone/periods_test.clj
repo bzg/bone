@@ -6,14 +6,14 @@
 (defn- d [s] (common/parse-iso-date s))
 
 (deftest source-periods-test
-  (testing "no :periods: a single all-time era carrying the source's values"
+  (testing "no :periods: a single all-time period carrying the source's values"
     (let [src {:name "s" :maintainers ["a@x.org"] :commands {:closed {:words ["Done"]}}}
           [only] (p/source-periods src)]
       (is (nil? (:from only)))
       (is (nil? (:to only)))
       (is (= ["a@x.org"] (:maintainers only)))
       (is (= {:closed {:words ["Done"]}} (:commands only)))))
-  (testing "an era inherits what it does not declare from the source"
+  (testing "a period inherits what it does not declare from the source"
     (let [src {:maintainers ["default@x.org"]
                :commands    {:closed {:words ["Closed"]}}
                :periods     [{:end "2020-01-01"
@@ -55,12 +55,12 @@
                             :maintainers ["old@x.org"]
                             :commands    {:closed {:words ["Done"]}}}
                            {:start "2020-01-01"}]}]
-    (testing "a date in an era takes the era's overrides, keeps the rest"
+    (testing "a date in a period takes the period's overrides, keeps the rest"
       (let [cfg (p/source-cfg-at-date src (d "2019-06-01"))]
         (is (= ["old@x.org"] (:maintainers cfg)))
         (is (= {:closed {:words ["Done"]}} (:commands cfg)))
         (is (= "x@list" (:list cfg)) "non-overridable fields preserved")))
-    (testing "an era declaring nothing inherits from the source"
+    (testing "a period declaring nothing inherits from the source"
       (let [cfg (p/source-cfg-at-date src (d "2025-01-01"))]
         (is (= ["current@x.org"] (:maintainers cfg)))
         (is (= {:closed {:words ["Closed"]}} (:commands cfg))))))
@@ -68,7 +68,7 @@
     (is (= ["a@x.org"]
            (:maintainers (p/source-cfg-at-date {:name "s" :maintainers ["a@x.org"] :commands {}}
                                                (d "2024-01-01"))))))
-  (testing "a date outside every era falls back to the source level, not the nearest era"
+  (testing "a date outside every period falls back to the source level, not the nearest period"
     (is (= ["src@x"]
            (:maintainers (p/source-cfg-at-date
                           {:maintainers ["src@x"]
@@ -84,7 +84,7 @@
       (is (= ["src@x"] (:maintainers cfg)))
       (is (= {:closed {:words ["Closed"]}} (:commands cfg))
           "expired period's overrides do not bleed past its :to")))
-  (testing ":patch-triggers? is overridable per era"
+  (testing ":patch-triggers? is overridable per period"
     (is (false? (:patch-triggers?
                  (p/source-cfg-at-date {:patch-triggers? true
                                         :periods [{:start "2026-01-01" :end "2027-01-01"

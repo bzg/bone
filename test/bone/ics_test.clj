@@ -6,7 +6,7 @@
             [bone.ics :as ics]))
 
 ;; ---------------------------------------------------------------------------
-;; ICS attachment detection (bone.ics)
+;; ICS attachment detection
 ;; ---------------------------------------------------------------------------
 
 (deftest ics-detection-test
@@ -30,7 +30,7 @@
     (is (not (ics/has-inline-ics? nil)))))
 
 ;; ---------------------------------------------------------------------------
-;; ICS parsing and assembly (bone.ics)
+;; ICS parsing and assembly
 ;; ---------------------------------------------------------------------------
 
 (deftest normalize-ics-eol-test
@@ -138,11 +138,11 @@
       (is (every? #(<= (octets %) 75) (physical-lines folded)))
       (is (= line (unfold folded)))))
   (testing "a multi-octet character is never split across a fold"
-    ;; 40 'e accent aigu' = 80 UTF-8 octets, forcing at least one fold.
+    ;; 40 e-acute = 80 UTF-8 octets, forcing at least one fold.
     (let [line   (str "X-WR-CALNAME:" (apply str (repeat 40 "é")))
           folded (ics/fold-ics-line line)]
       (is (> (count (physical-lines folded)) 1) "the line did fold")
-      (is (= line (unfold folded)) "no é was cut in half")))
+      (is (= line (unfold folded)) "no character was cut in half")))
   (let [emoji (String. (Character/toChars 0x1F600))] ; non-BMP, 4 UTF-8 octets
     (testing "a fold never splits a surrogate pair (74 ASCII + emoji)"
       (let [line   (str (apply str (repeat 74 "a")) emoji)

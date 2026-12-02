@@ -5,7 +5,7 @@
 // data.html is a static shell: on load we fetch stats.json (its location
 // discovered via reports/meta.json) and build the KPI cards and charts
 // client-side from its `kpis` and `charts` fields.
-//   toggleTheme() from bone-theme.js (extended here to re-render charts)
+// Uses toggleTheme() from bone-theme.js, wrapped here to re-render charts.
 
 var boneSpecs = {};
 
@@ -53,7 +53,7 @@ function boneHideTooltip() {
   if (el) el.classList.remove('visible');
 }
 
-// ── Build the page from the fetched stats payload ───────────────
+/* ---- Build the page from the fetched stats payload ---- */
 function boneKpiEl(k) {
   var div = document.createElement('div');
   div.className = 'kpi';

@@ -208,9 +208,6 @@
                                                 (d/pull (d/db conn) [:series/id] sid)))
                                        "(expecting" m "patches)")
                              sid))]
-        ;; Series supersession is implicit: the old series carries
-        ;; :series/closed pointing to the triggering email; the new
-        ;; series lives in the same thread.
         (if (zero? n)
           (do (set-cover-letter! conn series-eid email-eid)
               (d/transact! conn [{:db/id report-eid :report/series series-eid}]))

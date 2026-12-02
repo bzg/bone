@@ -1,11 +1,7 @@
 (ns bone.config-test
-  "Unit tests for bone.config: build-source-map edge cases."
+  "Unit tests for bone.config: build-source-map and db-path."
   (:require [clojure.test :refer [deftest is testing]]
             [bone.config :as config]))
-
-;; ---------------------------------------------------------------------------
-;; build-source-map -- nil source-type exclusion (fix 11)
-;; ---------------------------------------------------------------------------
 
 (deftest build-source-map-excludes-nil-type
   (let [config {:sources [{:name "good" :list "bugs.example.org"}

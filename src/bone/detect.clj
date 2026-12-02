@@ -52,7 +52,7 @@
         (when (seq acc) (str/join " " acc))))))
 
 ;; ---------------------------------------------------------------------------
-;; Report detection (pure, table-driven)
+;; Report detection (table-driven)
 ;; ---------------------------------------------------------------------------
 
 (def patch-seq-pattern #"(\d+/\d+)\s*$")
@@ -62,10 +62,6 @@
   (when-let [s (nth m 2 nil)]
     (let [t (str/trim s)]
       (when-not (str/blank? t) t))))
-
-;; Detection precedence comes from `common/report-type-spec`; we only
-;; need the per-row :type and :versioned? fields here (the lookup key
-;; into the compiled patterns map equals :type).
 
 (defn- detect-tag-with-topic
   "Non-versioned subject tag: the inner text (if any) becomes the topic,
@@ -124,13 +120,15 @@
         version (assoc :version version)
         topic   (assoc :topic topic)))))
 
-;; Attachment & inline patch detection
+;; ---------------------------------------------------------------------------
+;; Patch attachment detection
+;; ---------------------------------------------------------------------------
 
 (defn has-patch-attachment? [attachments]
   (some (fn [att] (common/patch-file? (:attachment/filename att))) attachments))
 
 (defn has-patch-content?
-  "True if an email has a .patch/.diff attachment.  Inline diffs in
+  "True when an email has a .patch/.diff attachment.  Inline diffs in
   the body are intentionally not a signal: only the explicit gesture
   of attaching a file (or labelling the subject [PATCH]) carries
   enough intent to warrant a patch report."
@@ -225,14 +223,13 @@
             (allowed? (detect-patch-subject stripped patterns)))))
       ;; 2. Real git format-patch attachment -- catches replies whose
       ;; outer subject does not carry [PATCH].  Deliberate: content
-      ;; detection (like the .ics detection for announcements) outranks
-      ;; the label, so a label rejected by :report-types does not veto
-      ;; this branch.
+      ;; detection outranks the label, so a label rejected by
+      ;; :report-types does not veto this branch.
       (when (format-patch-submission? email)
         (allowed? {:type :patch :patch-source #{:attachment}}))))))
 
 ;; ---------------------------------------------------------------------------
-;; Patch content extraction (pure)
+;; Patch content extraction
 ;; ---------------------------------------------------------------------------
 
 (def ^:private inline-patch-start-patterns

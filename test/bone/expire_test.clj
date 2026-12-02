@@ -51,10 +51,6 @@
                    [:report/closed]
                    (lookup/report-eid (d/db conn) mid)))))
 
-;; ---------------------------------------------------------------------------
-;; Tests
-;; ---------------------------------------------------------------------------
-
 (deftest inactive-after-delay-test
   (testing "a report is expired once older than the delay, written as days, an integer or another unit"
     ;; One non-day unit suffices: the parsing is common/parse-delay's.
@@ -70,7 +66,7 @@
           (is (= closed? (report-closed? conn "<d@test>"))
               (pr-str rule rtype age))))))
 
-  (testing "Delay computed from last descendant, not founding email"
+  (testing "delay computed from the last descendant, not the founding email"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"10d"}}}}
             eid (insert-email! conn {:mid "<old-thread@test>" :date-sent (days-ago 30)})
@@ -84,7 +80,7 @@
         (is (not (report-closed? conn "<old-thread@test>")))))))
 
 (deftest max-status-test
-  (testing "Unacked unowned report (score=0) expires when max-status=0"
+  (testing "unacked unowned report (score=0) expires when max-status=0"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 0}}}}
             eid (insert-email! conn {:mid "<s0-yes@test>" :date-sent (days-ago 10)})
@@ -92,7 +88,7 @@
         (expire/expire-reports! conn source-map)
         (is (report-closed? conn "<s0-yes@test>")))))
 
-  (testing "Acked report (score=1) does NOT expire when max-status=0"
+  (testing "acked report (score=1) does not expire when max-status=0"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 0}}}}
             eid (insert-email! conn {:mid "<s1-no@test>" :date-sent (days-ago 10)})
@@ -102,7 +98,7 @@
         (expire/expire-reports! conn source-map)
         (is (not (report-closed? conn "<s1-no@test>"))))))
 
-  (testing "Owned report (score=2) does NOT expire when max-status=1"
+  (testing "owned report (score=2) does not expire when max-status=1"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 1}}}}
             eid (insert-email! conn {:mid "<s2-no@test>" :date-sent (days-ago 10)})
@@ -112,7 +108,7 @@
         (expire/expire-reports! conn source-map)
         (is (not (report-closed? conn "<s2-no@test>"))))))
 
-  (testing "Acked report (score=1) expires when max-status=1"
+  (testing "acked report (score=1) expires when max-status=1"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-status 1}}}}
             eid (insert-email! conn {:mid "<s1-yes@test>" :date-sent (days-ago 10)})
@@ -123,7 +119,7 @@
         (is (report-closed? conn "<s1-yes@test>"))))))
 
 (deftest max-priority-test
-  (testing "Non-urgent non-important report (priority=0) expires when max-priority >= 0"
+  (testing "non-urgent non-important report (priority=0) expires when max-priority >= 0"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-priority 0}}}}
             eid (insert-email! conn {:mid "<p0@test>" :date-sent (days-ago 10)})
@@ -131,7 +127,7 @@
         (expire/expire-reports! conn source-map)
         (is (report-closed? conn "<p0@test>")))))
 
-  (testing "Urgent report (priority=2) does NOT expire when max-priority=0"
+  (testing "urgent report (priority=2) does not expire when max-priority=0"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d" :max-priority 0}}}}
             eid (insert-email! conn {:mid "<p2@test>" :date-sent (days-ago 10)})
@@ -143,7 +139,7 @@
 
 (deftest after-deadline-test
   ;; Past and future deadlines are covered by deadline-day-is-inclusive-test.
-  (testing "Report with :inactive-after :deadline but no deadline is NOT expired"
+  (testing "report with :inactive-after :deadline but no deadline is not expired"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after :deadline}}}}
             eid (insert-email! conn {:mid "<dl-none@test>" :date-sent (days-ago 100)})
@@ -153,7 +149,7 @@
 
 (deftest fixed-date-rule-test
   ;; Past and future dates are covered by deadline-day-is-inclusive-test.
-  (testing "Calendar-invalid ISO date expires nothing (rule skipped)"
+  (testing "calendar-invalid ISO date expires nothing (rule skipped)"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after "2026-02-30"}}}}
             eid (insert-email! conn {:mid "<date-bad@test>" :date-sent (days-ago 100)})
@@ -162,7 +158,7 @@
         (is (not (report-closed? conn "<date-bad@test>")))))))
 
 (deftest combined-rules-test
-  (testing "All conditions met -- expires"
+  (testing "all conditions met -- expires"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d"
                                                    :max-status 0
@@ -178,7 +174,7 @@
         (is (report-closed? conn "<combo-yes@test>"))))))
 
 (deftest no-expiry-rule-test
-  (testing "Report type with no expiry rule is never expired"
+  (testing "report type with no expiry rule is never expired"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:announcement {:inactive-after"5d"}}}}
             eid (insert-email! conn {:mid "<norule@test>" :date-sent (days-ago 100)})
@@ -186,7 +182,7 @@
         (expire/expire-reports! conn source-map)
         (is (not (report-closed? conn "<norule@test>"))))))
 
-  (testing "Source with no expiry config -- nothing expires"
+  (testing "source with no expiry config -- nothing expires"
     (th/with-db [conn]
       (let [source-map {"test" {}}
             eid (insert-email! conn {:mid "<nocfg@test>" :date-sent (days-ago 100)})
@@ -195,17 +191,16 @@
         (is (not (report-closed? conn "<nocfg@test>")))))))
 
 (deftest explicit-expiry-date-test
-  (testing "Report with explicit :report/expiry in the past expires regardless of rules"
+  (testing "report with explicit :report/expiry-value in the past expires regardless of rules"
     (th/with-db [conn]
-      (let [;; No expiry rules configured for this source
-            source-map {"test" {}}
+      (let [source-map {"test" {}}
             eid (insert-email! conn {:mid "<explicit-yes@test>" :date-sent (days-ago 5)})
             rid (insert-report! conn {:mid "<explicit-yes@test>" :type :bug :email-eid eid})
             _   (d/transact! conn [[:db/add rid :report/expiry-value (days-ago 2)]])]
         (expire/expire-reports! conn source-map)
         (is (report-closed? conn "<explicit-yes@test>")))))
 
-  (testing "Report with explicit :report/expiry in the future does NOT expire"
+  (testing "report with explicit :report/expiry-value in the future does not expire"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"1d"}}}}
             eid (insert-email! conn {:mid "<explicit-no@test>" :date-sent (days-ago 10)})
@@ -216,7 +211,7 @@
         (is (not (report-closed? conn "<explicit-no@test>")))))))
 
 (deftest already-closed-not-expired-test
-  (testing "Already closed report is not expired again"
+  (testing "already closed report is not expired again"
     (th/with-db [conn]
       (let [source-map {"test" {:expiry {:bug {:inactive-after"5d"}}}}
             eid (insert-email! conn {:mid "<closed@test>" :date-sent (days-ago 10)})

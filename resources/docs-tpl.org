@@ -29,7 +29,7 @@ and/or version:
 | release      | =[REL <topic> <version>]=          |
 | change       | =[CHG <topic> <version>]=          |
 
-All =<…>= parts are optional and positional.
+All =<...>= parts are optional and positional.
 
 /Also accepted/: =[ANNOUNCEMENT]=, =[RELEASE]=, =[CHANGE]= (long forms,
 equivalent to their 3-letter counterparts).
@@ -119,7 +119,7 @@ ignored: copy the =Message-Id= header of the email instead.
 ** Searching via the web page
 
 The search box filters with =key:value= tokens: space is AND, =|= is OR
-between clauses, a comma ORs values, a leading =-= negates a token, ="…"=
+between clauses, a comma ORs values, a leading =-= negates a token, ="..."=
 keeps a phrase literal and =/re/= matches as a regexp. Keys (alias in
 parens): =from= (=f=), =subject= (=s=), =similar=, =topic= (=T=), =source= (=S=),
 =type= (=t=), =priority= (=p=), =mid= (=m=), =acked= (=a=), =owned= (=o=), =closed= (=c=), =urgent=

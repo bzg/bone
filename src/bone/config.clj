@@ -14,16 +14,12 @@
             [clojure.walk :as walk]
             [taoensso.timbre :as log]))
 
-;; ---------------------------------------------------------------------------
-;; Config and source-map
-;; ---------------------------------------------------------------------------
-
 (def ^:private config-edn-readers
   "EDN reader tags accepted in `config.edn`.
 
-   `#bone/env \"VAR\"` resolves to the named environment variable.
-   Raises if the variable is unset -- prefer a clear startup failure
-   over silently using a nil password."
+  `#bone/env \"VAR\"` resolves to the named environment variable.
+  Raises if the variable is unset -- prefer a clear startup failure
+  over silently using a nil password."
   {'bone/env (fn [var-name]
                (let [k (str var-name)]
                  (or (System/getenv k)
@@ -32,9 +28,9 @@
 
 (defn- resolve-password-files
   "Replace every `{:password-file path}` in the config with the trimmed
-   contents of the file.  Applied across :mailboxes and :notifications
-   :smtp.  Raises if both `:password` and `:password-file` are set, or
-   if the referenced file is missing."
+  contents of the file.  Applies to any map in the config (in practice
+  :mailboxes and :notifications :smtp).  Raises if both `:password`
+  and `:password-file` are set, or if the referenced file is missing."
   [config]
   (walk/postwalk
    (fn [x]
@@ -77,7 +73,7 @@
        "data/bone-db")))
 
 (defn build-source-map
-  "Build source-name -> config map from config."
+  "Build source-name => config map from config."
   [config]
   (let [global-st       (:labels config)
         global-cmd      (:commands config)

@@ -11,10 +11,6 @@
             [clojure.string :as str]
             [hiccup2.core :as h]))
 
-;; ---------------------------------------------------------------------------
-;; Shared CDN
-;; ---------------------------------------------------------------------------
-
 (def pico-cdn "https://cdn.jsdelivr.net/npm/@picocss/pico@2/css/pico.min.css")
 
 ;; ---------------------------------------------------------------------------
@@ -76,7 +72,7 @@
   @theme-atom)
 
 ;; ---------------------------------------------------------------------------
-;; Shared metadata
+;; Metadata
 ;; ---------------------------------------------------------------------------
 
 (def bone-description "BONE (Backlog Of Notable Emails) -- track bugs, patches, and requests.")
@@ -96,14 +92,10 @@
   [js]
   (str js-license-start "\n" js "\n" js-license-end))
 
-;; ---------------------------------------------------------------------------
-;; Shared JS (loaded from resources/ at build time)
-;; ---------------------------------------------------------------------------
-
 (def theme-toggle-js (slurp "resources/bone-theme.js"))
 
 ;; ---------------------------------------------------------------------------
-;; Shared <head> builder
+;; <head> builder
 ;; ---------------------------------------------------------------------------
 
 ;; RSS autodiscovery (https://www.rssboard.org/rss-autodiscovery): one
@@ -140,11 +132,11 @@
 
 (defn head-hiccup
   "The shared <head> block as a hiccup vector.
-   opts keys:
-     :title    -- page <title> (required)
-     :css      -- inline CSS string (optional)
-     :feeds    -- RSS autodiscovery links, see `source-feeds` (optional)
-     :extra    -- hiccup appended before </head> (optional)"
+  opts keys:
+    :title    -- page <title> (required)
+    :css      -- inline CSS string (optional)
+    :feeds    -- RSS autodiscovery links, see `source-feeds` (optional)
+    :extra    -- hiccup appended before </head> (optional)"
   [{:keys [title css feeds extra]}]
   [:head
    [:meta {:charset "UTF-8"}]
@@ -168,17 +160,13 @@
   ".theme-toggle { cursor: pointer; background: none; border: none; font-size: 1.2rem; padding: 0.3rem; }")
 
 ;; ---------------------------------------------------------------------------
-;; Shared nav theme-toggle button (hiccup vector)
+;; Nav bar (hiccup vector)
 ;; ---------------------------------------------------------------------------
 
 (defn- theme-toggle-btn []
   [:button.theme-toggle
    {:onclick "toggleTheme()" :aria-label "Toggle theme"}
    [:span#theme-icon "🌙"]])
-
-;; ---------------------------------------------------------------------------
-;; Shared nav bar (hiccup vector)
-;; ---------------------------------------------------------------------------
 
 (def ^:private nav-pages
   "Navigation pages in display order: [id label href]."
@@ -216,10 +204,6 @@
                 [:a {:href href} label])]))
      [:li (theme-toggle-btn)]]]))
 
-;; ---------------------------------------------------------------------------
-;; Shared page title
-;; ---------------------------------------------------------------------------
-
 (defn page-title
   "Build a 'BONE - <kind>' page title, appending the source name when set."
   [kind source-name]
@@ -231,7 +215,7 @@
 
 (defn noscript-banner
   "Render a <noscript> block with a title and a flat list of entry
-  points for JavaScript-less browsers (eww, w3m, Lynx).  This is the
+  points for JavaScript-less browsers (eww, w3m, lynx).  This is the
   entire visible content of the page in those browsers."
   [title]
   [:noscript
@@ -268,14 +252,15 @@
        "\n</script>\n"))
 
 ;; ---------------------------------------------------------------------------
-;; Shared footer (hiccup vector)
+;; Footer (hiccup vector)
 ;; ---------------------------------------------------------------------------
 
 (def footer-css
   "footer.bone-footer { font-size:0.78rem; color:var(--pico-muted-color); text-align:center; padding:2rem 0 1rem; }")
 
 (defn bone-footer
-  "Footer with BONE repo + license link.
+  "Footer with links to the BONE repository and the free software
+  definition.
   Options:
     :feeds    when true (default), appends per-source RSS/JSON/Org links.
               Set to false on the root index where those paths don't exist.
@@ -306,8 +291,8 @@
 
 (defn org-inline-links
   "Convert org-mode links to HTML anchors.
-  [[url][label]] -> <a href=\"url\">label</a>
-  [[url]]        -> <a href=\"url\">url</a>"
+  [[url][label]] => <a href=\"url\">label</a>
+  [[url]]        => <a href=\"url\">url</a>"
   [s]
   ;; Quotes are not covered by the caller's & < > escaping; escape them
   ;; in the href so a URL cannot break out of the attribute.

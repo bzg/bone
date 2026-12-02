@@ -161,7 +161,7 @@
 
 (defn- parse-columns
   "Parse --html-columns CSV into an ordered vector of valid column names.
-  Unknown names are dropped with a warning.  Blank/nil -> all columns."
+  Unknown names are dropped with a warning.  Blank/nil => all columns."
   [s]
   (if (str/blank? s)
     column-names
@@ -196,10 +196,7 @@
             (println (str "Warning: unknown --html-columns-sort '" nm "', using default order"))
             nil)))))
 
-;; The page is a static shell: open reports are no longer inlined as
-;; `boneData`.  The client fetches them from `openJsonUrl` at load time
-;; (mirroring how closed reports are lazy-loaded from `closedJsonUrl`),
-;; so index.html stays byte-identical across data-only changes.
+;; boneConfig, then the inlined engine, page and theme scripts.
 (defn page-js [source-type page-size columns-sort]
   (wrap-js (str "var boneConfig = {typeLabels:" (escape-script-payload (json/generate-string type-labels))
                 ",openJsonUrl:'reports/all-open.json'"
@@ -218,9 +215,6 @@
 ;; Page assembly
 ;; ---------------------------------------------------------------------------
 
-;; The shell embeds no report data: only stable metadata (source
-;; name/type, RSS/ICS presence) shapes the markup, so the file does not
-;; change when reports do.
 (defn index-page
   "`meta` is the source's metadata as written in meta.json (:source,
   :source-type, :website, :contribute-url, :base-url)."

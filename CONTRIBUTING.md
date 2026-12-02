@@ -21,8 +21,9 @@ directly to [bzg@bzg.fr](mailto:bzg@bzg.fr).
 
 ## Codebase
 
-All database writes happen on the JVM side, in `src/`. The Babashka
-scripts in `scripts/` are read-only.
+All database writes happen on the JVM side, in `src/`.  The Babashka
+scripts in `scripts/` only read the database, with one exception:
+`bb maintenance --delete` prunes orphan emails.
 
 - **JVM daemon** (`clj -M:run`) -- Connects to an IMAP server or a
   local Maildir, fetches new emails since the last run, digests them
@@ -40,7 +41,7 @@ scripts in `scripts/` are read-only.
 
 | Namespace        | Role                                                 |
 |------------------|------------------------------------------------------|
-| `bone.main`      | Entry point (batch by default, `--watch` for IDLE)   |
+| `bone.main`      | Entry point (batch by default, `--watch` to stay up) |
 | `bone.ingest`    | Datalevin connection, email parsing and storage      |
 | `bone.digest`    | Single-email processing (classify, detect, thread)   |
 | `bone.detect`    | Report type detection from subject + attachments     |
@@ -49,19 +50,19 @@ scripts in `scripts/` are read-only.
 | `bone.relations` | Qualified relations between reports                  |
 | `bone.series`    | Patch series tracking                                |
 | `bone.expire`    | Periodic report expiry (runs inside the daemon)      |
-| `bone.periods`   | Per-source time-windowed config overrides            |
+| `bone.periods`   | Per-source time-windowed config overrides (JVM + bb) |
 | `bone.tracking`  | Database timestamps read by the scripts              |
 | `bone.lookup`    | Entity lookups by message-id hash                    |
 | `bone.common`    | Shared utilities (JVM + Babashka)                    |
 | `bone.config`    | config.edn loading, source map, DB path (JVM + bb)   |
 | `bone.ics`       | iCalendar detection, parsing and assembly (JVM + bb) |
 | `bone.export`    | Pull patterns, scoring, mailmap, CLI parsing (bb)    |
-| `bone.logging`   | File and email log appenders                         |
+| `bone.logging`   | Log rotation and file appender                       |
 
-`bone.common`, `bone.config`, `bone.ics`, `bone.export` and
-`bone.commands.registry` carry no Datalevin dependency, so both the
-JVM and Babashka scripts load them.  All other namespaces under
-`src/bone/` are JVM-only.
+`bone.common`, `bone.config`, `bone.ics`, `bone.periods`,
+`bone.export` and `bone.commands.registry` carry no Datalevin
+dependency, so the Babashka scripts load them too.  All other
+namespaces under `src/bone/` are JVM-only.
 
 ### Babashka scripts (`scripts/`)
 
@@ -72,13 +73,18 @@ JVM and Babashka scripts load them.  All other namespaces under
 | `bone/index_bb.clj`    | HTML index page, called by the export                 |
 | `bone/stats_bb.clj`    | Statistics and data page, called by the export        |
 | `bone/docs_bb.clj`     | Documentation page, called by the export              |
-| `bone-maintenance.clj` | Orphan email purge                                    |
+| `bone/html_bb.clj`     | HTML head, theme and footer shared by the pages       |
+| `bone/common_bb.clj`   | Datalevin pod loading and queries shared by scripts   |
+| `bone-maintenance.clj` | Orphan email purge, command failure listing           |
 | `bone-email-test.clj`  | SMTP configuration test                               |
 | `validate-config.clj`  | Config validation                                     |
-| `bone`                 | Shell wrapper around the uberjar                      |
 
-These scripts must never write to the Datalevin database.  Any
-mutation goes through the JVM daemon.
+`bb build-jar` generates `bin/bone`, a shell wrapper around the
+uberjar.
+
+Apart from the orphan purge of `bb maintenance --delete`, these
+scripts must never write to the Datalevin database: any mutation goes
+through the JVM daemon.
 
 ## Development setup
 
@@ -129,8 +135,8 @@ the assertions follow.
 
 When BONE does not digest an email as expected:
 
-- Run `bb maintenance --failures` to list recent command-parsing
-  errors and other ingest-time warnings recorded by the daemon.
+- Run `bb maintenance --failures` to list the commands the daemon
+  refused (denied actions, bad syntax).
 - Enable verbose logging by adding a `:logging` block to `config.edn`
   (see `config.edn.example`); the per-email trace lands in the file
   you point it at.
@@ -140,7 +146,8 @@ When BONE does not digest an email as expected:
 
 ## Code conventions
 
-- Pure functions where possible.  `bone.common`, `bone.ics`, `bone.detect`,
+- Pure functions where possible.  `bone.common`, `bone.config`,
+  `bone.ics`, `bone.periods`, `bone.export`, `bone.detect`,
   `bone.commands.registry` and the tx-builders in `bone.relations`
   must stay pure (no `datalevin.core` import).
 - Side-effecting functions end with `!`.  Predicates end with `?`.
@@ -162,8 +169,7 @@ three audiences considered for every release are:
 - *Integrators* -- consumers of the exported JSON, RSS and Org feeds.
 - *Maintainers* -- maintainers of the codebase itself.
 
-A version bump signals which audience is most affected by the change;
-the changelog calls out the impact per audience.
+A version bump signals which audience is most affected by the change.
 
 ## License
 

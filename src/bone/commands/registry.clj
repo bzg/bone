@@ -3,20 +3,29 @@
 ;; License-Filename: LICENSES/EPL-2.0.txt
 
 (ns bone.commands.registry
-  "Pure command registry -- static data, no runtime deps (loadable from bb).")
+  "Pure: the static command registry, no runtime deps (loadable from bb).")
 
 ;; ---------------------------------------------------------------------------
 ;; Vocabulary
 ;;
 ;;   :kind :trigger    -- state change; acts only on existing reports,
-;;                        never on the carrying mail (Closed., Acked.,
-;;                        Owned-by:, Superseded-by:, Duplicate-of:).
-;;   :kind :annotation -- property set; applies to the report the mail
-;;                        creates, else to the nearest in-thread report
-;;                        (Urgent., Topics:, Supersedes:, Related-to:).
+;;                        never on the email carrying it (Closed.,
+;;                        Acked., Owned-by:, Superseded-by:,
+;;                        Duplicate-of:).
+;;   :kind :annotation -- property set; applies to the report the email
+;;                        creates when it opens a thread, else to the
+;;                        nearest in-thread report (Urgent., Topics:,
+;;                        Supersedes:, Related-to:).  A reply opening a
+;;                        report keeps only Supersedes:/Related-to: for
+;;                        itself (`bone.commands/carrier-eligible-ids`).
 ;;
-;; Form is orthogonal: bareword (`:words`) or colon line (`:syntax` +
-;; optional `:param`).
+;; Form is orthogonal: bareword command (`:words`) or line command
+;; (`:syntax` + optional `:param`).
+;;
+;; Closure relations are the relation commands that close a report:
+;; Superseded-by: and Duplicate-of: (triggers, they close the current
+;; report) and Supersedes: (annotation, it closes its target).
+;; Related-to: closes nothing.
 ;;
 ;; :scope: :user (anyone -- the default everywhere: updates are
 ;; auditable and reversible) or :maintainer.  Sources can tighten a
@@ -55,8 +64,9 @@
    ;; reopen reports.  "Not closed" is the only reopening form.
    {:id :unclosed :kind :trigger :action :unset :attr :report/closed :scope :user
     :syntax "Not closed"}
-   ;; Closure relations -- backed by :rel/supersedes / :rel/duplicates;
-   ;; :attr kept for registry shape.
+   ;; Closure relations: stored as :rel/kind entities (bone.relations).
+   ;; Their :attr is a pseudo-attribute naming the kind; nothing reads
+   ;; it but `cross-ref-line-ids`, for its `rel` namespace.
    {:id :superseded-by    :kind :trigger :action :set-superseded   :attr :rel/supersedes      :scope :user
     :syntax "Superseded-by"     :param :message-id :report-types #{:bug :patch :request}}
    {:id :unsuperseded-by  :kind :trigger :action :unset-superseded :attr :rel/supersedes      :scope :user
@@ -97,8 +107,7 @@
    {:id :unsupersedes :kind :annotation :action :unset-supersedes :attr :rel/supersedes    :scope :user
     :syntax "Not supersedes" :param :message-id :report-types #{:bug :patch :request}}
    ;; Related-to -- neutral cross-reference (no closure, multi-target,
-   ;; symmetric canonicalised by :rel/id).  Multi-target makes a clean
-   ;; setter check impractical, so :unrelated-to stays at :user.
+   ;; symmetric, canonicalised by :rel/id).
    {:id :related-to   :kind :annotation :action :set-related   :attr :rel/related-to :scope :user
     :syntax "Related-to"     :param :message-id}
    {:id :unrelated-to :kind :annotation :action :unset-related :attr :rel/related-to :scope :user
@@ -110,7 +119,7 @@
 
 ;; Syntactic groupings (:words vs :syntax presence).  The semantic
 ;; axis (:kind) stays per-entry metadata: nothing consumes full lists
-;; of triggers/annotations today.
+;; of triggers/annotations.
 (def word-commands (filterv :words  commands))
 (def line-commands (filterv :syntax commands))
 
@@ -128,11 +137,12 @@
 (def word-id->attr
   (into {} (map (juxt :id :attr)) word-commands))
 
-;; Cross-reference annotations (Supersedes:, Related-to: and unsets):
-;; neutral links, no state change -- :kind :annotation with a :rel/*
-;; :attr.  Closure relations are triggers and excluded.  Used by
-;; `apply-commands!` to skip these when broadcasting cover-letter
-;; commands (N redundant edges otherwise).
+;; Relation annotations (Supersedes:, Related-to: and their unsets):
+;; the :kind :annotation commands with a :rel/* :attr.
+;; `bone.commands/line-keeper` drops them (:no-cross-refs) when a
+;; cover letter's commands are broadcast to its series (N redundant
+;; edges otherwise).  The trigger relations (Superseded-by:,
+;; Duplicate-of:) are broadcast.
 (def cross-ref-line-ids
   (into #{}
         (comp (filter #(and (= :annotation (:kind %))
@@ -152,7 +162,7 @@
 
 (def proxy-state-attrs (vec (keys address-attrs)))
 
-;; Report attrs tracked as refs to the pose-email:
+;; Report attrs tracked as refs to the setting email:
 ;;   {ref-attr paired-value-attr-or-nil}
 ;; topic/deadline/expiry hold their datum in `-value`; proxy-state
 ;; attrs keep the credited address in `address-attrs` instead.
@@ -179,13 +189,10 @@
 ;; "Resolving a bug or request with a patch" restates it.
 ;;
 ;; Only the credits this patch earned move: an Acked or Owned whose
-;; setting email is the patch's own mail (the implicit credit, or a
+;; setting email is the patch's own email (the implicit credit, or a
 ;; word written there).  One earned by another patch resolving the
-;; same report, or set from a discussion reply, stays.  Undo follows
-;; the closure: `Not
-;; closed.` reopens what a :resolved closure had closed (:undo), while
-;; the credits a :canceled or :superseded closure moved stay moved.  A
-;; series restart supersedes each open report of the old series by the
+;; same report, or set from a discussion reply, stays.  A series
+;; restart supersedes each open report of the old series by the
 ;; restarting patch, through this table like any supersession.
 (def patch-closure-effects
   "Close reason of a patch => its effects on the bugs/requests it :resolves.
@@ -196,12 +203,14 @@
                                    (Acked stays with whoever first confirmed)
     :upthread -- :supersede        also close the still-open patch reports
                                    upthread of this one as :superseded by it
-    :needs-patch-triggers? -- skipped when the source sets :patch-triggers? false
-    :undo     -- :reopen           `Not closed.` on the patch reopens what this
-                                   closure closed, targets and upthread revisions,
-                                   unless another email closed them since, and
-                                   retracts the relations it posed; credits moved
-                                   by :canceled or :superseded are not restored
+    :needs-patch-triggers? -- skipped when the source sets
+                              :patch-triggers? false
+    :undo     -- :reopen           `Not closed.` on the patch reopens what
+                                   this closure closed, targets and upthread
+                                   revisions, unless another email closed
+                                   them since, and retracts the relations it
+                                   posed; credits moved by :canceled or
+                                   :superseded are not restored
   A reason absent from the table (:expired) propagates nothing."
   {:resolved   {:targets :close :upthread :supersede :needs-patch-triggers? true
                 :undo :reopen}

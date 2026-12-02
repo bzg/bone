@@ -67,20 +67,20 @@
                             {:email/subject    "[POLL] new feature?"
                              :email/attachments patch-attachment})))))
 
-  (testing "[PATCH] subject still yields :patch (even without attachment)"
+  (testing "[PATCH] subject yields :patch, even without attachment"
     (is (= :patch (:type (detect/detect-report
                           {:email/subject "[PATCH] subject-only patch"})))))
 
-  (testing "inline diff alone in the body is no longer a patch signal"
+  (testing "inline diff alone in the body is not a patch signal"
     (is (nil? (detect/detect-report
                {:email/subject   "Small cleanup"
                 :email/body-text inline-diff-body})))))
 
 (deftest re-prefix-patch-with-attachment-test
-  (testing "Re: [PATCH] foo WITHOUT attachment yields nil"
+  (testing "Re: [PATCH] foo without attachment yields nil"
     (is (nil? (detect-type "Re: [PATCH] feature"))))
 
-  (testing "Re: [PATCH] foo WITH attachment matches :patch (v2/v3 reply workflow)"
+  (testing "Re: [PATCH] foo with attachment matches :patch (v2/v3 reply workflow)"
     (is (= :patch (:type (detect/detect-report
                           {:email/subject     "Re: [PATCH] feature"
                            :email/in-reply-to "<parent@test.org>"
@@ -109,13 +109,13 @@
                           "diff --git a/foo b/foo\n--- a/foo\n+++ b/foo\n@@ -1,1 +1,1 @@\n-old\n+new\n")}])
 
 (deftest format-patch-attachment-escapes-thread-test
-  (testing "Re: <no PATCH label> + real git-format-patch attachment -> :patch"
+  (testing "Re: <no PATCH label> + real git-format-patch attachment yields :patch"
     (is (= :patch (:type (detect/detect-report
                           {:email/subject     "Re: Add font lock for structures"
                            :email/in-reply-to "<parent@test.org>"
                            :email/attachments format-patch-attachment})))))
 
-  (testing "Re: <no label> + format-patch attachment without [PATCH] in inner Subject -> nil"
+  (testing "Re: <no label> + format-patch attachment without [PATCH] in inner Subject yields nil"
     (let [att-no-patch [{:attachment/filename "0001-demo.patch"
                          :attachment/content-type "text/x-patch"
                          :attachment/data (str "From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2026\n"
@@ -127,12 +127,12 @@
                   :email/in-reply-to "<parent@test.org>"
                   :email/attachments att-no-patch})))))
 
-  (testing "[BUG] subject + real format-patch attachment -> :bug (label still wins)"
+  (testing "[BUG] subject + real format-patch attachment yields :bug (the label wins)"
     (is (= :bug (:type (detect/detect-report
                         {:email/subject     "[BUG] crash on save"
                          :email/attachments format-patch-attachment})))))
 
-  (testing "Re: discussion + git-diff (no format-patch headers) attachment -> nil"
+  (testing "Re: discussion + git-diff (no format-patch headers) attachment yields nil"
     (let [att-diff [{:attachment/filename "debug.patch"
                      :attachment/content-type "text/x-patch"
                      :attachment/data "diff --git a/foo b/foo\n--- a/foo\n+++ b/foo\n@@ -1 +1 @@\n-old\n+new\n"}]]
@@ -160,7 +160,7 @@
     (is (nil? (detect/parse-format-patch-headers "Subject: [PATCH] x\n")))))
 
 ;; ---------------------------------------------------------------------------
-;; Colon-based topic extraction (bone.detect)
+;; Colon-based topic extraction
 ;; ---------------------------------------------------------------------------
 
 (deftest colon-topic-test

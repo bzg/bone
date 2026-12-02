@@ -18,7 +18,9 @@
 ;;                                     Accepts "30d", "6m", "1y" or ISO date.
 ;;
 ;; Environment:
-;;   BONE_DB -- path to db (default: ./data/bone-db)
+;;   BONE_CONFIG -- config file (default: ./config.edn)
+;;   BONE_DB     -- db path when the config has no :db {:path ...}
+;;                  (default: ./data/bone-db)
 
 (ns bone-maintenance
   (:require [clojure.string :as str]
@@ -132,7 +134,7 @@
     (java.util.Date. (- (System/currentTimeMillis) (* 90 24 60 60 1000)))))
 
 (defn- find-orphans
-  "Returns a seq of {:eid :source :from :date :mid} for orphan emails."
+  "Return a seq of {:eid :source :from :date :mid} for orphan emails."
   [db source-map source-name cutoff-date]
   (let [protected   (report-referenced-eids db)
         maintainers (maintainer-addresses source-map)
@@ -159,7 +161,8 @@
 (defn- show-failures
   "Display the command failures recorded in the database, newest
   first, optionally filtered by source.  Enumerated on
-  :failure/recorded-at, never by a d/q on the unique key."
+  :failure/recorded-at, never by a d/q on the unique :failure/key
+  (see resources/bone-schema.edn)."
   [db source-name]
   (let [failures (->> (dq (list :find (list 'pull '?f '[:failure/source :failure/from
                                                         :failure/date :failure/reason

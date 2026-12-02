@@ -1,6 +1,6 @@
 (ns bone.ingest-test
-  "Unit tests for bone.ingest -- ICS attachment data extraction
-  and composite-source dedup."
+  "Unit tests for bone.ingest: email->txdata, Message-ID dedup,
+  undigested ids and per-mailbox watermarks."
   {:clj-kondo/config '{:lint-as {bone.test-helpers/with-db clojure.core/fn}}}
   (:require [clojure.test :refer [deftest is testing]]
             [datalevin.core :as d]
@@ -41,7 +41,7 @@
       (is (= ics-data
              (-> tx :email/attachments first :attachment/data)))))
 
-  (testing "non-ics non-patch attachment data is NOT stored"
+  (testing "non-ics non-patch attachment data is not stored"
     (let [msg {:uid 102
                :message-id "<pdf@test.org>"
                :subject "A document"
@@ -53,7 +53,7 @@
           tx (ingest/email->txdata msg)]
       (is (nil? (-> tx :email/attachments first :attachment/data)))))
 
-  (testing ".patch attachment data is still stored"
+  (testing ".patch attachment data is stored"
     (let [patch-data "diff --git a/file b/file\n--- a/file\n+++ b/file\n"
           msg {:uid 103
                :message-id "<patch@test.org>"
@@ -135,7 +135,6 @@
       (is (= "Alice"             (:email/author-name tx)))))
 
   (testing "Mailman/DMARC munging: author resolves to Reply-To"
-    ;; Mirrors the BUG-org-habit fixture in the repo root.
     (let [msg {:message-id "<87ms7n6t47.fsf@daniel-mendler.de>"
                :subject    "[BUG] org-habit"
                :from       [{:address "emacs-orgmode@gnu.org"
@@ -148,9 +147,7 @@
       (is (= "Daniel Mendler"          (:email/author-name tx))))))
 
 ;; ---------------------------------------------------------------------------
-;; Composite (source, id) dedup -- two sources may legitimately collide on
-;; mailseq id (IMAP UIDs are per-folder, Maildir filenames are per-folder),
-;; so the dedup check must be source-scoped.
+;; email->txdata -- References header, whatever its case
 ;; ---------------------------------------------------------------------------
 
 (deftest email->txdata-references-header-case
@@ -176,6 +173,11 @@
               :headers {"References" ["<root@test.org>" "<parent@test.org>"]}
               :body {:text "Reply."}}))))))
 
+;; ---------------------------------------------------------------------------
+;; store-email! dedup -- by Message-ID only: a mailseq id is no identity
+;; (IMAP UIDs and Maildir filenames are per-folder)
+;; ---------------------------------------------------------------------------
+
 (defn- minimal-msg
   "Minimal mailseq-shaped msg with stable defaults."
   [{:keys [id mid]}]
@@ -188,7 +190,7 @@
    :body         {:text "Body."}})
 
 (deftest store-email!-dedup-by-message-id
-  (testing "same id on different sources is NOT a collision"
+  (testing "same id on different sources is not a collision"
     (th/with-db [conn]
       (is (true? (ingest/store-email! conn
                                       (minimal-msg {:id "42" :mid "<m1@x>"})

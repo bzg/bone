@@ -210,8 +210,8 @@
     (is (false? (connection-loss? (ex-info "boom" {}))))))
 
 (deftest try-digest-skips-an-email-already-digested
-  (testing "An email stored and digested by an earlier pass is not
-            digested again when its mailbox presents it anew."
+  (testing "an email stored and digested by an earlier pass is not
+            digested again when its mailbox presents it anew"
     (th/with-db [conn]
       (let [calls (atom 0)
             {:keys [tempids]} (d/transact! conn [{:db/id -1

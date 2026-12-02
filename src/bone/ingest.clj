@@ -32,12 +32,9 @@
 ;; baseline state never mix between mailboxes.
 
 (defn- wm-id
-  "Datalevin :watermark/id key for the given mailbox name.  Throws
-  on any name `common/valid-config-name?` would reject -- never let
-  two mailboxes collapse onto the same watermark id by accident, and
-  never let an exotic character (slash, colon, control char) sneak
-  into the entity id.  Uses an explicit `throw` rather than `:pre`
-  so the guard survives a `(set! *assert* false)`."
+  ":watermark/id of `mailbox-name`.  Throws on a name
+  `common/valid-config-name?` rejects, so two mailboxes can never
+  share a watermark."
   [mailbox-name]
   (when-not (common/valid-config-name? mailbox-name)
     (throw (ex-info "Invalid mailbox-name for watermark id"
@@ -145,17 +142,13 @@
                       :watermark/maildir-init true}]))
 
 ;; ---------------------------------------------------------------------------
-;; Constants
+;; Helpers for email->txdata
 ;; ---------------------------------------------------------------------------
 
 (def default-max-attachment-size
   "Cap (in chars) on extracted attachment text -- .patch/.diff/.ics
   /text/plain/text/x-log.  Larger payloads are stored without content."
   (* 1024 1024))
-
-;; ---------------------------------------------------------------------------
-;; Helpers
-;; ---------------------------------------------------------------------------
 
 (defn strip-tags
   "Extract visible text from HTML using Jsoup.
@@ -169,8 +162,8 @@
 
 (defn- attachment-text
   "Decode an attachment's stored-as-text payload (patch/diff, ICS, or
-  text/plain) to a String, or nil when the attachment carries no text
-  content.  Bytes are decoded as UTF-8."
+  a `common/text-content-types` type) to a String, or nil when the
+  attachment carries no text content.  Bytes are decoded as UTF-8."
   [{:keys [filename content-type data]}]
   (let [is-text? (or (common/patch-file? filename)
                      (ics/ics-file? filename)
@@ -255,9 +248,7 @@
              :email/subject         (clean-subject (:subject msg))
              :email/ingested-at     (Date.)}
 
-      ;; Conditional like every other optional header: a nil here makes
-      ;; Datalevin reject the transaction and blocks the watermark on
-      ;; this message forever.
+      ;; Optional: no nil values (see attachment->txdata).
       id                          (assoc :email/id id)
 
       (:address from)             (assoc :email/from-address (:address from))
@@ -279,11 +270,11 @@
 ;; ---------------------------------------------------------------------------
 
 (defn store-email!
-  "Store a parsed email.  Skips nil/oversized/duplicate Message-IDs.
-  Returns true if stored.  Dedup is by Message-ID only: a mailseq id
+  "Store a parsed email.  Skips nil/oversized/duplicate Message-Ids.
+  Returns true if stored.  Dedup is by Message-Id only: a mailseq id
   is no identity (an IMAP UID is unique per folder and UIDVALIDITY
   only, and several mailboxes may feed one source), so an email whose
-  id is already stored with another Message-ID is a new email.
+  id is already stored with another Message-Id is a new email.
   Opts: :source (stamps the email; required for live ingestion),
   :max-attachment-size (override 1 MB default)."
   [conn msg opts]

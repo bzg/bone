@@ -4,10 +4,11 @@
 //
 // Expects a global object:
 //   boneConfig -- .typeLabels, .openJsonUrl, .closedJsonUrl,
-//                 .pageSize, .sourceType
-// Open reports are fetched from openJsonUrl at startup (see init at the
-// bottom); .total/.openCount/.closedCount are filled in from that
-// payload. Closed reports stay lazy-loaded from closedJsonUrl.
+//                 .pageSize, .sourceType, .columnsSort
+// Open reports are fetched from openJsonUrl at startup (see
+// initOpenReports at the bottom); .total/.openCount/.closedCount are
+// filled in from that payload. Closed reports stay lazy-loaded from
+// closedJsonUrl.
 
 var allTypes = [];          // populated from the fetched open reports
 var activeTypes = {};
@@ -32,7 +33,7 @@ var MS_PER_DAY = 86400000;
 var NO_DUE_DATE_SORT_VALUE = 99999; // rows without a deadline sort to the end
 var SUBJECT_TRUNCATE_MIN_CHARS = 75; // below this length we never show the unfold toggle
 
-// ── Data model ──────────────────────────────────────────────
+/* ---- Data model ---- */
 // All data lives in JS arrays; DOM is only used for rendering the current page.
 var _allReports = [];       // prepared report objects
 var _filteredReports = [];  // filtered + sorted subset
@@ -73,7 +74,7 @@ function showRelated(val) {
 // compilation, searchFields) lives in bone-search.js, inlined by the
 // HTML shell right before this file and unit-tested under node.
 
-/* ── Report preparation ──────────────────────────────────────── */
+/* ---- Report preparation ---- */
 
 function abbreviateName(name) {
   var parts = name.trim().split(/\s+/);
@@ -140,7 +141,7 @@ function prepareReport(r, source) {
   });
 }
 
-/* ── Matching (operates on prepared report objects, not DOM) ── */
+/* ---- Matching (operates on prepared report objects, not DOM) ---- */
 
 // The toolbar (type buttons, Open/Acked/Owned/Awaiting) pre-filters;
 // the compiled clauses from bone-search.js do the query matching.
@@ -163,7 +164,7 @@ function queryIncludesClosed(q) {
   return clausesIncludeClosed(compileQuery(q));
 }
 
-/* ── Filtering & Sorting (in-memory, no DOM access) ──────────── */
+/* ---- Filtering & Sorting (in-memory, no DOM access) ---- */
 
 function filterReports() {
   var raw = getSearchInput().value;
@@ -220,7 +221,7 @@ function sortReports(key, dir) {
   });
 }
 
-/* ── Series & cluster folding ───────────────────────────────── */
+/* ---- Series & cluster folding ---- */
 
 function flagsCat(flags) {
   var f = flags || '---';
@@ -406,7 +407,7 @@ function buildDisplayList() {
     // A cluster only groups its members when foldable (no type filter active,
     // or cluster types fit inside the filter). Otherwise members fall back
     // to standalone rows -- this is how mixed clusters dissolve under a type
-    // filter, per the folding spec.
+    // filter.
     if (sid) {
       if (!seriesGroups[sid]) {
         seriesGroups[sid] = [];
@@ -548,7 +549,7 @@ function toggleClusterFold(cid) {
   toggleFold(_clusterFoldState, cid, '_clusterId', '_isCluster', '_clusterFolded');
 }
 
-/* ── Rendering (builds only the current page's DOM nodes) ────── */
+/* ---- Rendering (builds only the current page's DOM nodes) ---- */
 
 // Builds a single-file or directory link for a list of attachments
 // (patches, events, texts). Returns '' when the list is empty.
@@ -757,12 +758,12 @@ function renderPage() {
   document.getElementById('status').textContent =
     _filteredReports.length + '/' + boneConfig.total + ' reports';
 
-  // Setup subject toggles for rendered rows only (not all 2000+)
+  // Setup subject toggles for rendered rows only
   _setupToggles(tbody);
   requestAnimationFrame(_showTogglesIfNeeded);
 }
 
-/* ── Pagination ──────────────────────────────────────────────── */
+/* ---- Pagination ---- */
 
 function renderPagination(page, totalPages, totalVisible) {
   var el = document.getElementById('pagination');
@@ -819,7 +820,7 @@ function goToPage(p) {
   if (tbl) tbl.scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 
-/* ── Lazy-load closed reports ────────────────────────────────── */
+/* ---- Lazy-load closed reports ---- */
 
 function loadClosedReports(callback) {
   if (closedLoaded) { if (callback) callback(); return; }
@@ -852,7 +853,7 @@ function loadClosedReports(callback) {
     });
 }
 
-/* ── URL ↔ state ─────────────────────────────────────────────── */
+/* ---- URL <=> state ---- */
 
 function buildURL() {
   var params = new URLSearchParams();
@@ -877,7 +878,7 @@ function buildURL() {
 function pushURL()    { history.pushState(null, '', buildURL()); }
 function replaceURL() { history.replaceState(null, '', buildURL()); }
 
-/* ── Button handlers ─────────────────────────────────────────── */
+/* ---- Button handlers ---- */
 
 // Mirror the visual 'outline' (inactive) class into aria-pressed so
 // the toggle buttons expose their state to assistive tech.
@@ -916,8 +917,7 @@ function syncToolbarButtons() {
   });
 }
 
-// Build the per-type filter buttons from the loaded report types. The
-// server used to emit these statically; we now build them from data so
+// Build the per-type filter buttons from the loaded report types, so
 // the HTML shell carries no report-derived markup.
 function buildTypeFilters() {
   var container = document.getElementById('type-filters');
@@ -1014,7 +1014,7 @@ function tbodyClick(e) {
   }
 }
 
-/* ── Sort ────────────────────────────────────────────────────── */
+/* ---- Sort ---- */
 
 var sortState = {};
 
@@ -1036,7 +1036,7 @@ function sortTable(key) {
   pushURL();
 }
 
-/* ── Status buttons ──────────────────────────────────────────── */
+/* ---- Status buttons ---- */
 
 function updateStatusButtons() {
   var hasAcked = false, hasOwned = false, hasAwaiting = false;
@@ -1052,7 +1052,7 @@ function updateStatusButtons() {
   document.getElementById('btn-awaiting').style.display = hasAwaiting ? '' : 'none';
 }
 
-/* ── Restore from URL ────────────────────────────────────────── */
+/* ---- Restore from URL ---- */
 
 function restoreFromURL() {
   var params = new URLSearchParams(location.search);
@@ -1122,7 +1122,7 @@ function restoreFromURL() {
   }
 }
 
-/* ── Subject fold/unfold ─────────────────────────────────────── */
+/* ---- Subject fold/unfold ---- */
 var _setupToggles, _showTogglesIfNeeded;
 (function() {
   var style = document.createElement('style');
@@ -1171,7 +1171,7 @@ var _setupToggles, _showTogglesIfNeeded;
 
   _showTogglesIfNeeded = function() {
     var toggles = document.querySelectorAll('td:nth-child(8) .unfold');
-    // Only processes rendered rows (current page), not all 2000+
+    // Only processes rendered rows (current page)
     var items = [];
     for (var i = 0; i < toggles.length; i++) {
       var toggle = toggles[i];
@@ -1198,10 +1198,9 @@ var _setupToggles, _showTogglesIfNeeded;
   });
 })();
 
-/* ── Initialize ──────────────────────────────────────────────── */
+/* ---- Initialize ---- */
 
-// Distinct report types in first-appearance order. Matches the old
-// server-side `(distinct (map type reports))`, which followed report date.
+// Distinct report types in first-appearance order.
 function collectTypes() {
   allTypes = [];
   for (var i = 0; i < _allReports.length; i++) {

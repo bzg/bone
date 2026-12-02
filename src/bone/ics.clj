@@ -13,29 +13,29 @@
 ;; ---------------------------------------------------------------------------
 
 (defn ics-file?
-  "True if filename looks like an ICS calendar file."
+  "True when filename looks like an ICS calendar file."
   [filename]
   (boolean (and filename (re-find #"(?i)\.ics$" filename))))
 
 (defn has-ics-attachment?
-  "True if any attachment has a .ics filename."
+  "True when any attachment has a .ics filename."
   [attachments]
   (boolean (some #(ics-file? (:attachment/filename %)) attachments)))
 
 (defn has-inline-ics?
-  "True if body text contains inline ICS/VCALENDAR content."
+  "True when body text contains inline ICS/VCALENDAR content."
   [body-text]
   (and (some? body-text)
        (str/includes? body-text "BEGIN:VCALENDAR")
        (str/includes? body-text "BEGIN:VEVENT")))
 
 ;; ---------------------------------------------------------------------------
-;; ICS (iCalendar) parsing and assembly -- pure, shared JVM/bb.
+;; Parsing and assembly
 ;; ---------------------------------------------------------------------------
 
 (defn normalize-ics-eol
   "Normalize line endings to CRLF as required by RFC 5545.  Lone LF, lone
-  CR, and existing CRLF all collapse to a single CRLF.  nil-safe."
+  CR, and existing CRLF all collapse to a single CRLF.  Nil-safe."
   [s]
   (when s (str/replace s #"\r\n?|\n" "\r\n")))
 
@@ -119,7 +119,7 @@
 (defn escape-ics-text
   "Escape an ICS TEXT-typed property value per RFC 5545 section 3.3.11:
   backslash, semicolon and comma are backslash-escaped, and newlines
-  become the literal `\\n`.  nil-safe."
+  become the literal `\\n`.  Nil-safe."
   [s]
   (when s
     (-> s
@@ -132,7 +132,7 @@
   "Fold a single content line to <=75 octets per RFC 5545 section 3.1,
   inserting a CRLF followed by one space at each fold point.  Counts
   UTF-8 octets (not chars) and never splits a multi-octet character.
-  Returns the folded line without a trailing CRLF.  nil-safe."
+  Returns the folded line without a trailing CRLF.  Nil-safe."
   [line]
   (when line
     (let [^String s line

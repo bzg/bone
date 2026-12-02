@@ -4,7 +4,7 @@
 
 (ns bone.docs-bb
   "public/<source>/docs.html: resources/docs-tpl.org with the source's
-  labels and commands substituted in (defaults -> global -> per-source),
+  labels and commands substituted in (defaults, then global, then per-source),
   plus the maintainers and the reproducible config.  Written by
   bone-export."
   (:require [clojure.java.io :as io]
@@ -29,7 +29,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- fmt-label-tags
-  "Format label tags as org =code= entries for a given report type."
+  "Format subject labels as org =code= entries for a given report type."
   [tags rtype]
   (let [versioned?  #{:release :change}
         with-topic? #{:bug :request :announcement}]
@@ -168,7 +168,8 @@
 (defn- bone-version
   "BONE version for display in docs.html: `git describe --tags` from
   the checkout running the export (releases are tagged, so this reads
-  e.g. \"0.92.6\", or \"0.92.6-3-gabc1234\" between releases).
+  e.g. \"0.92.6\", or \"0.92.6-3-gabc1234\" between releases; with
+  --always, a bare commit hash when no tag is reachable).
   Returns nil when git or the repo is unavailable."
   []
   (try
@@ -202,17 +203,13 @@
     (str/replace org-text "[source-links]" (str/join "  " parts))))
 
 ;; ---------------------------------------------------------------------------
-;; Minimal org -> HTML conversion
+;; Minimal Org => HTML conversion
 ;; ---------------------------------------------------------------------------
-
-;; org-inline is provided by bone.html-bb (HTML-escape aware).
 
 (defn- heading-id [text]
   (-> text str/lower-case str/trim
                           (str/replace #"[^a-z0-9 -]" "")
                           (str/replace #"\s+" "-")))
-
-;; parse-org-table is provided by bone.html-bb (shared with bone-stats).
 
 (defn- para-line?
   "Is `line` plain paragraph text, i.e. none of the constructs
@@ -334,7 +331,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- participant-names-for-source
-  "Return `{lowercase-email -> non-blank name}` for all participants of
+  "Return `{lowercase-email => non-blank name}` for all participants of
   `source-name`.  Single query, intended for batch lookups."
   [db source-name]
   (->> (dq '[:find ?email ?name
@@ -370,7 +367,7 @@
 (defn configuration-section
   "Hiccup section with a complete, self-contained config.edn the reader
   drops into their own BONE instance to reproduce this source on their
-  own copy of the mail.  Global :labels/:commands/... are folded in and
+  own copy of the emails.  Global :labels/:commands/... are folded in and
   secrets/operator-internal keys are dropped (see
   `bone.export/effective-source-config`)."
   [config source-name]
@@ -384,7 +381,7 @@
           [:pre [:code (str/trim edn)]])))
 
 ;; ---------------------------------------------------------------------------
-;; Page
+;; Entry point
 ;; ---------------------------------------------------------------------------
 
 (defn write-docs!

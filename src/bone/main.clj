@@ -3,9 +3,10 @@
 ;; License-Filename: LICENSES/EPL-2.0.txt
 
 (ns bone.main
-  "Entry point for BONE. Connects to a mail source (IMAP or Maildir),
-  fetches new emails since the last run, and stores+processes them
-  atomically. Default mode is single-pass (batch); use --watch for
+  "Entry point for BONE.  Connects to a mail source (IMAP or Maildir),
+  fetches new emails since the last run, then stores and digests them
+  one at a time (idempotent: a stored but undigested email is digested
+  again).  Default mode is single-pass (batch); use --watch for
   persistent watching (IMAP IDLE or filesystem events)."
   (:require [bone.ingest :as ingest]
             [bone.logging :as blog]
@@ -39,7 +40,7 @@
 ;; pick slf4j's no-op logger (no binding on the classpath).
 (timbre-tl/use-timbre)
 
-;; javax.mail's default connect/read/write timeouts are infinite: a
+;; JavaMail's default connect/read/write timeouts are infinite: a
 ;; dropping SMTP server would wedge whichever thread logged (including
 ;; the watch callback).  Postal forwards extra keyword keys in the
 ;; connection map as "mail.smtp(s).*" session properties.
@@ -164,9 +165,9 @@
 
 (defn- cli-fetch->map
   "Convert a scalar --fetch CLI arg into the canonical map form.
-   \"50\"           => {:limit 50}
-   \"30d\" etc.     => {:since \"30d\"}
-   \"2020-01-01\"   => {:start \"2020-01-01\"}"
+  \"50\"           => {:limit 50}
+  \"30d\" etc.     => {:since \"30d\"}
+  \"2020-01-01\"   => {:start \"2020-01-01\"}"
   [s]
   (cond
     (re-matches #"\d+" s)          {:limit (Long/parseLong s)}
@@ -197,18 +198,17 @@
             (log/warn "Watermark stopped at UID" new-wm
                       "(some messages failed -- will retry on next reconnect)"))
           (ingest/save-imap-uid! db-conn mailbox-name new-wm))
-      ;; First UID in batch failed -- watermark cannot advance at all.
       (when (seq all-uids)
         (log/warn "Watermark not advanced: first UID" (first all-uids)
                   "failed -- entire batch of" (count all-uids)
                   "message(s) will be retried on next reconnect")))))
 
 ;; ---------------------------------------------------------------------------
-;; Atomic store+process
+;; Store + digest
 ;; ---------------------------------------------------------------------------
 
 (defn- try-digest!
-  "Run process-email!; :ok on success, :retry on exception.  An email
+  "Run `process-email!`; :ok on success, :retry on exception.  An email
   already digested is skipped with :ok (\"the watermark may advance\",
   not \"I digested\").  `resolved-source` skips re-classifying a
   freshly stored email."
@@ -224,7 +224,7 @@
       :retry)))
 
 (defn- guard-reject-reason
-  "Pure pre-storage guard. nil = accept; else a reason keyword:
+  "Pure: pre-storage guard.  nil = accept; else a reason keyword:
   :oversized, :no-mid, or :oversized-mid (over the defensive
   `common/max-mid-length` cap)."
   [msg mid max-size]
@@ -254,14 +254,15 @@
                                      (count mid) "chars), id:" id))
           :skip)
       ;; Classify the source once here; the result is threaded to
-      ;; process-email! (:resolved-source) so it isn't re-classified after store.
+      ;; `process-email!` (:resolved-source) so it isn't re-classified
+      ;; after store.
       (let [{:keys [src-name] :as resolved}
             (digest/pre-classify-source (d/db db-conn) sources msg)]
         (if-not src-name
           (do (log/debug "No matching source for id:" id "-- not stored")
               :skip)
-          ;; store-email! returns false when the Message-ID is already
-          ;; stored: try-digest! then skips it if digested, else
+          ;; `store-email!` returns false when the Message-ID is already
+          ;; stored: `try-digest!` then skips it if digested, else
           ;; re-digests it from its stored :email/source (no
           ;; :resolved-source: it may predate a config change).
           (let [store-opts (cond-> {:source src-name :message-id mid}
@@ -304,7 +305,7 @@
            msgs))
 
 (defn- safe-store-and-process!
-  "Run store-and-process! on `msg`, logging and swallowing exceptions.
+  "Run `store-and-process!` on `msg`, logging and swallowing exceptions.
   Returns the result keyword (:ok/:skip/:retry); :retry on exception so
   the IMAP watermark stays put and the message gets a fresh attempt on
   the next catch-up.  Does not check `shutting-down?` itself: callers
@@ -373,7 +374,7 @@
     (if init-done?
       ;; Incremental run: diff against stored emails + seen baseline.
       ;; Stored-but-undigested emails (digest hit :retry) are removed
-      ;; from the baseline so store-and-process! re-digests them --
+      ;; from the baseline so `store-and-process!` re-digests them --
       ;; unlike IMAP there is no frozen watermark to re-present them.
       (let [known   (reduce disj
                             (into (ingest/known-email-ids db-conn)
@@ -433,7 +434,7 @@
   (str (str/replace (common/expand-home path) #"/+$" "") "/" folder))
 
 (defn- mailbox->mailseq-cfg
-  "Translate bone's :mailbox config into mailseq/open's :folders form."
+  "Translate BONE's :mailbox config into `mailseq/open`'s :folders form."
   [{:keys [type folder] :or {folder "INBOX"} :as cfg}]
   (let [base    (dissoc cfg :folder :path)
         folders (case type
@@ -467,11 +468,9 @@
 ;; `digest/write-lock`.
 (def ^:private last-expire-ms (atom 0))
 
-;; How often the dedicated scheduler thread wakes to attempt
-;; maybe-expire!.  The real frequency-of-execution is once per day
-;; (gated inside maybe-expire!); this interval just sets
-;; how quickly we react when the 24-hour window opens and how long
-;; the scheduler thread takes to notice a shutdown.
+;; How often the scheduler thread wakes to attempt `maybe-expire!`
+;; (which gates the real work to once per day), and so how long it
+;; takes to notice a shutdown.
 (def ^:private expire-tick-ms (* 60 60 1000))
 
 (defn- maybe-expire!
@@ -527,7 +526,6 @@
                                      "Subject:" (:subject msg))
                            (try
                              (let [result (store-and-process! ctx msg)]
-                               ;; Advance IMAP watermark when applicable
                                (if (= :retry result)
                                  (reset! watermark-frozen? true)
                                  (when (and (:uid msg) (not @watermark-frozen?))
@@ -557,10 +555,8 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- run-opts
-  "Per-run options for one mailbox.  Effective ingest settings are
-  (merge global-ingest local-ingest), with a CLI --fetch override
-  winning over both.  Priority: CLI > mailbox :ingest > global
-  :ingest > defaults."
+  "Per-run options for one mailbox.  Ingest settings priority: CLI
+  --fetch > mailbox :ingest > global :ingest > defaults."
   [mailbox-cfg ingest-cfg cli-fetch-map]
   (let [effective (cond-> (merge ingest-cfg (:ingest mailbox-cfg))
                     cli-fetch-map (assoc :fetch cli-fetch-map))]
@@ -581,9 +577,9 @@
    :ingest-opts  ingest-opts})
 
 (defn- validate-source-periods!
-  "Fail fast on malformed :periods: normalize-period silently turns an
+  "Fail fast on malformed :periods: `bone.periods` silently turns an
   unparseable :start/:end into an unbounded window, so a typo would
-  quietly apply a period to mails it was never meant to cover."
+  quietly apply a period to emails it was never meant to cover."
   [config]
   (let [errs (for [src (:sources config)
                    err (periods/validate-periods src)]
@@ -595,8 +591,8 @@
 
 (defn- load-context
   "Re-read config, return source-map+sources.  Called once in batch
-  mode, on every reconnect in watch mode (so config edits take effect
-  without restart)."
+  mode, on every reconnect and every scheduler tick in watch mode (so
+  config edits take effect without restart)."
   [config-path]
   (let [config (config/load-config config-path)]
     (when-not config
@@ -612,7 +608,7 @@
          (log/debug "Mailbox close failed:" (.getMessage e)))))
 
 (defn- live-run-opts
-  "Recompute run-opts from the latest config.edn so edits to this
+  "Recompute `run-opts` from the latest config.edn so edits to this
   mailbox's own :ingest, :folder, host/credentials etc. take effect on
   reconnect.  Falls back to the original mailbox-cfg / ingest-cfg when
   the entry has been removed from the config between reconnects --
@@ -685,11 +681,10 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- expire-scheduler!
-  "Periodically wake to give maybe-expire! a chance to run.  Necessary
-  because start-watch! blocks on IMAP IDLE / inotify -- without this
+  "Periodically wake to give `maybe-expire!` a chance to run.  Necessary
+  because `start-watch!` blocks on IMAP IDLE / inotify -- without this
   thread, expire and flush-stale-pending would only run when a watch
-  loop reconnects.  The actual work is rate-limited to once per day
-  inside maybe-expire!.  Exits cleanly on shutdown."
+  loop reconnects.  Exits cleanly on shutdown."
   [db-conn config-path]
   (while (not (shutting-down?))
     (Thread/sleep ^long expire-tick-ms)
@@ -740,7 +735,7 @@
   [mailbox-cfg db-conn ingest-cfg cli-fetch-map source-map sources]
   (let [mailbox-name (:name mailbox-cfg)]
     (log/info "Mailbox" (pr-str mailbox-name) "-- batch fetch starting")
-    ;; run-opts is inside the try: an invalid :fetch in this mailbox's
+    ;; `run-opts` is inside the try: an invalid :fetch in this mailbox's
     ;; config must count as this mailbox failing, not kill the batch.
     (try
       (let [{:keys [folder mailbox-type fetch-opts ingest-opts]}
@@ -763,9 +758,9 @@
   "Single-pass mode (default): for each configured mailbox, connect,
   fetch new messages, then expire/flush once globally.  Continues
   across mailbox failures.  Returns false only if every mailbox
-  attempted actually failed (-main then exits 1), true otherwise.  A
+  attempted actually failed (`-main` then exits 1), true otherwise.  A
   shutdown signalled mid-loop is honoured silently (true).  It never
-  calls System/exit itself: -main must first release the shutdown
+  calls System/exit itself: `-main` must first release the shutdown
   hook, which waits for the batch to be over."
   [mailboxes db-conn ingest-cfg cli-fetch-map config-path]
   (let [{:keys [source-map sources]} (load-context config-path)
@@ -788,10 +783,10 @@
         true))))
 
 (defn- parse-main-args
-  "Parse CLI args into an options map.  Throws ex-info when a valued
-  flag (--fetch, -c) is last with no value -- silently ignoring it
-  would run with defaults the user did not ask for.  Pure (no exit):
-  -main catches and turns the error into a message + exit 1."
+  "Pure: parse CLI args into an options map.  Throws ex-info when a
+  valued flag (--fetch, -c) is last with no value -- silently ignoring
+  it would run with defaults the user did not ask for.  No exit here:
+  `run-main!` catches and turns the error into a message + exit 1."
   [args]
   (when-let [flag (#{"--fetch" "-c"} (last args))]
     (throw (ex-info (str flag " requires a value") {:args (vec args)})))
@@ -860,10 +855,10 @@
         (log/warn "Logging :email configured but no :notifications :smtp found.")))))
 
 (defn check-mailboxes
-  "Validate the :mailboxes vector.  Returns either {:ok mailboxes}
-  or {:error message}.  Pure -- callers decide whether to exit or
-  surface the error.  Name format is shared with
-  :sources via `common/valid-config-name?`."
+  "Pure: validate the :mailboxes vector.  Returns either
+  {:ok mailboxes} or {:error message}; callers decide whether to exit
+  or surface the error.  Name format is shared with :sources via
+  `common/valid-config-name?`."
   [config]
   (let [mailboxes (:mailboxes config)]
     (or (when (or (not (vector? mailboxes)) (empty? mailboxes))

@@ -44,7 +44,6 @@
 ;; Dates
 ;; ---------------------------------------------------------------------------
 
-;; Thread-safe formatter (DateTimeFormatter is immutable and safe to share).
 (def ^:private datetime-fmt
   (-> (DateTimeFormatter/ofPattern "yyyy-MM-dd HH:mm")
       (.withZone (ZoneId/of "UTC"))))
@@ -71,11 +70,11 @@
 ;; ---------------------------------------------------------------------------
 
 (defn escape-script-payload
-  "Neutralize HTML-script-closing and comment sequences in a JSON payload that
-   will be inlined inside an HTML <script> tag.  Email-controlled fields
-   (subject, from-name, ...) reach this path verbatim, so a `</script>` in any
-   string would otherwise break out of the script element.
-   JS-literal context only, not JSON.parse-safe."
+  "Neutralize HTML-script-closing and comment sequences in a JSON
+  payload that will be inlined inside an HTML <script> tag.
+  Email-controlled fields (subject, from-name, ...) reach this path
+  verbatim, so a `</script>` in any string would otherwise break out
+  of the script element.  JS-literal context only, not JSON.parse-safe."
   ^String [^String s]
   (-> s
       (str/replace "</" "<\\/")
@@ -97,7 +96,7 @@
 ;; Reproducible per-source config (published in docs.html + reports/config.edn)
 ;; ---------------------------------------------------------------------------
 ;;
-;; Lets anyone re-run BONE on their own copy of the mail and get the
+;; Lets anyone re-run BONE on their own copy of the emails and get the
 ;; same dashboard: the source's rules with global :labels/:commands/...
 ;; folded in, minus everything secret or operator-internal
 ;; (:mailboxes, :db, :logging, :notifications).
@@ -118,9 +117,10 @@
     (merge words overrides)))
 
 (defn effective-source-config
-  "Pure.  Return a sanitised, self-contained source map for `source-name`:
-  per-source values with the operator's global :labels/:commands/... folded
-  in, so it reproduces their interpretation without their global config.
+  "Return a sanitised, self-contained source map for `source-name`:
+  per-source values with the operator's global :labels/:commands/...
+  folded in, so it reproduces their interpretation without their
+  global config.
   Drops secrets and operator-internal keys (notably :notifications).
   Returns nil when no source matches."
   [config source-name]
@@ -164,7 +164,7 @@
                        (seq (:periods src))         (conj [:periods (:periods src)])))))))
 
 (defn reproducible-config
-  "Pure.  EDN data reproducing `source-name`: a complete config whose
+  "EDN data reproducing `source-name`: a complete config whose
   :mailboxes is a placeholder the reader replaces with their own local
   source.  Returns nil when no source matches."
   [config source-name]
@@ -182,7 +182,7 @@
        ";; then validate with: bb test-config\n"))
 
 (defn reproducible-config-str
-  "Pure.  `reproducible-config` rendered as a commented, pretty-printed
+  "`reproducible-config` rendered as a commented, pretty-printed
   config.edn string, or nil when no source matches."
   [config source-name]
   (when-let [data (reproducible-config config source-name)]
@@ -271,7 +271,7 @@
   :email-mid \"<...>\" :email-mid-raw \"<...>\"} ...]}.
   :email-mid-raw preserves the original case (defaults to :email-mid
   when headers-edn is absent).  Expects tuples of [report-eid value
-  voter email-mid headers-edn?] (headers-edn optional)."
+  voter email-mid headers-edn?]."
   [vote-tuples]
   (reduce (fn [acc tuple]
             (let [[r val voter emid hdrs] tuple
@@ -297,7 +297,7 @@
 
 (defn load-mailmap
   "Load ./mailmap.edn (shape `{\"Canonical Name\" [emails...]}`) and return
-  `{email-lc -> canonical-name}` (inverted, flat).  Returns `{}` if
+  `{email-lc => canonical-name}` (inverted, flat).  Returns `{}` if
   the file is absent.  Never read on the ingest path."
   []
   (let [f (io/file "mailmap.edn")]
@@ -316,7 +316,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- flag-like?
-  "True if token starts with '-' (looks like a flag rather than a value)."
+  "True when token starts with '-' (looks like a flag rather than a value)."
   [s]
   (and s (str/starts-with? s "-")))
 
@@ -347,7 +347,9 @@
   Recognises: -n/--source, -p/--min-priority, -s/--min-status, --force,
   --index-only, --html-theme, --html-page-size, --html-columns,
   --html-columns-sort, --closed-retention, --topics-filter.
-  Any leading non-flag token is captured as :format.
+  --index-only sets :format \"root\".  Otherwise the first token that
+  is not a known flag becomes :format, even when it looks like a flag;
+  later unknown tokens are ignored.
   Warns when a valued flag is missing its argument or followed by another flag."
   [args]
   (loop [opts {} [a & [v & r :as more]] args]

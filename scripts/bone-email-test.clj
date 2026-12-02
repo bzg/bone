@@ -9,6 +9,9 @@
 ;;   bb test-smtp                    -- validate config, no email sent (default)
 ;;   bb test-smtp --send             -- actually send the test email
 ;;   bb test-smtp --to me@example.com --send -- send to a specific address
+;;
+;; Environment:
+;;   BONE_CONFIG -- config file (default: ./config.edn)
 
 (ns bone-email-test
   (:require [babashka.pods :as pods]
