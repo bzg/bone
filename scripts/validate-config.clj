@@ -425,6 +425,69 @@
                          " does not match any :sources :name"))]
         (seq errs)))))
 
+(defn- spec-keys
+  "The keys a map spec declares: those of its `s/keys` form."
+  [spec]
+  (into #{}
+        (comp (filter #(and (seq? %) (= `s/keys (first %))))
+              (mapcat #(mapcat second (partition 2 (rest %))))
+              (map (comp keyword name)))
+        (tree-seq coll? seq (s/form spec))))
+
+(defn- unknown-keys
+  "Errors for the keys of map `m` that `spec` does not declare.  A
+  misspelt key is otherwise silently ignored: `s/keys` only checks
+  the keys it knows."
+  [where spec m]
+  (when (map? m)
+    (for [k (keys m) :when (not (contains? (spec-keys spec) k))]
+      (str where ": unknown key " (pr-str k)))))
+
+(defn- pre-check-unknown-keys
+  "Unknown keys at every level of the config that has a fixed set of
+  keys.  (:fetch and :commands entries check their own keys.)"
+  [config]
+  (let [notif (:notifications config)]
+    (seq
+     (concat
+      (unknown-keys "config" ::config config)
+      (unknown-keys ":db" :bone/db (:db config))
+      (unknown-keys ":ingest" :bone/ingest (:ingest config))
+      (unknown-keys ":logging" :bone/logging (:logging config))
+      (unknown-keys ":logging :email" :logging/email (get-in config [:logging :email]))
+      (unknown-keys ":notifications" :bone/notifications notif)
+      (unknown-keys ":notifications :smtp" :notif/smtp (:smtp notif))
+      (for [[email subscriptions] (when (map? (:subscribers notif)) (:subscribers notif))
+            sub (when (sequential? subscriptions) subscriptions)
+            err (unknown-keys (str ":notifications :subscribers [" (pr-str email) "]")
+                              :notif/subscription sub)]
+        err)
+      (for [[rtype rule] (when (map? (:expiry config)) (:expiry config))
+            err (unknown-keys (str ":expiry " (pr-str rtype)) ::expiry-rule rule)]
+        err)
+      (for [mb (when (sequential? (:mailboxes config)) (:mailboxes config))
+            :let [where (str ":mailboxes [" (pr-str (:name mb)) "]")]
+            err (concat (unknown-keys where :bone/mailbox mb)
+                        (unknown-keys (str where " :ingest") :bone/ingest (:ingest mb)))]
+        err)
+      (for [src (when (sequential? (:sources config)) (:sources config))
+            :let [where (str ":sources [" (pr-str (:name src)) "]")]
+            err (concat
+                 (unknown-keys where ::source src)
+                 (unknown-keys (str where " :notifications") :source/notifications
+                               (:notifications src))
+                 (for [[rtype rule] (when (map? (:expiry src)) (:expiry src))
+                       err (unknown-keys (str where " :expiry " (pr-str rtype))
+                                         ::expiry-rule rule)]
+                   err)
+                 (for [[i period] (map-indexed vector
+                                               (when (sequential? (:periods src))
+                                                 (:periods src)))
+                       err (unknown-keys (str where " :periods [" i "]")
+                                         ::period-entry period)]
+                   err))]
+        err)))))
+
 (defn- partial-match-warnings
   "Warnings for a :list without a dot or an :alias/:to without an @:
   headers are matched exactly, so such a key would match nothing."
@@ -438,7 +501,8 @@
 (defn validate-config [config]
   ;; concat, not or: show every pre-check category at once instead of
   ;; making the user fix one family of errors per run.
-  (if-let [errs (seq (concat (pre-check-commands config)
+  (if-let [errs (seq (concat (pre-check-unknown-keys config)
+                             (pre-check-commands config)
                              (pre-check-periods config)
                              (pre-check-subscribers config)))]
     {:valid? false
