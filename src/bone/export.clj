@@ -332,9 +332,7 @@
 (def ^:private valued-flags
   "Map of flag names to [opt-key transform-fn]. Flags that share
   short and long forms map both names to the same entry."
-  {"-o" [:out-file identity] "--output" [:out-file identity]
-   "-n" [:source-name identity] "--source" [:source-name identity]
-   "--json" [:json-file identity] "--dir" [:out-dir identity]
+  {"-n" [:source-name identity] "--source" [:source-name identity]
    "--html-theme" [:theme identity]
    "-p" [:min-priority parse-long] "--min-priority" [:min-priority parse-long]
    "-s" [:min-status parse-long] "--min-status" [:min-status parse-long]
@@ -345,9 +343,9 @@
    "--topics-filter" [:topics-filter identity]})
 
 (defn parse-cli-args
-  "Parse common CLI flags into a map.
-  Recognises: -o/--output, -n/--source, -p/--min-priority, -s/--min-status,
-  --json, --dir, --force, --index-only, --html-theme, --html-page-size, --html-columns,
+  "Parse bone-export's CLI flags into a map.
+  Recognises: -n/--source, -p/--min-priority, -s/--min-status, --force,
+  --index-only, --html-theme, --html-page-size, --html-columns,
   --html-columns-sort, --closed-retention, --topics-filter.
   Any leading non-flag token is captured as :format.
   Warns when a valued flag is missing its argument or followed by another flag."

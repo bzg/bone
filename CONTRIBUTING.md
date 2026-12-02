@@ -69,9 +69,9 @@ JVM and Babashka scripts load them.  All other namespaces under
 |------------------------|-------------------------------------------------------|
 | `bone-export.clj`      | Report export (JSON, RSS, Org, patches, events, text) |
 | `bone-notify.clj`      | Notification emails                                   |
-| `bone-index.clj`       | HTML index page generation                            |
-| `bone-stats.clj`       | Statistics and data page generation                   |
-| `bone-docs.clj`        | Documentation page generation                         |
+| `bone/index_bb.clj`    | HTML index page, called by the export                 |
+| `bone/stats_bb.clj`    | Statistics and data page, called by the export        |
+| `bone/docs_bb.clj`     | Documentation page, called by the export              |
 | `bone-maintenance.clj` | Orphan email purge                                    |
 | `bone-email-test.clj`  | SMTP configuration test                               |
 | `validate-config.clj`  | Config validation                                     |

@@ -1,44 +1,28 @@
-#!/usr/bin/env bb
+;; Copyright (c) 2026 Bastien Guerry <bzg@gnu.org>
+;; SPDX-License-Identifier: EPL-2.0
+;; License-Filename: LICENSES/EPL-2.0.txt
 
-;; bone-stats.clj -- Compute statistics from BONE data.
-;;
-;; Usage (normally invoked per source by bone-export.clj):
-;;   bb scripts/bone-stats.clj json -o <reports-dir>/stats.json -n <source>
-;;   bb scripts/bone-stats.clj html -o <base-dir>/data.html -n <source>
-;;
-;; -o and -n are required (the public/<source>/... layout means there
-;; is no single sensible default).  --dir defaults to the directory
-;; of -o.
-;;
-;; Environment / defaults:
-;;   BONE_DB -- path to db (default: ./data/bone-db)
-
-(ns bone-stats
+(ns bone.stats-bb
+  "Per-source statistics: reports/stats.json (the numbers plus the
+  KPI cards and chart specs data.html renders) and the data.html
+  shell.  Written by bone-export."
   (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.java.io :as io]
             [hiccup2.core :as h]
             [taoensso.timbre :as log]
-            [bone.common :refer [bone-schema]]
-            [bone.config :refer [load-config db-path build-source-map]]
-            [bone.periods :as periods]
-            [bone.export :refer [parse-cli-args votes-by-report vote-counts load-mailmap]]
-            [bone.common-bb :refer [load-datalevin-pod! dq]]
-            [bone.html-bb :refer [set-theme! page-title
+            [bone.export :refer [votes-by-report vote-counts load-mailmap]]
+            [bone.common-bb :refer [dq]]
+            [bone.html-bb :refer [page-title
                                      bone-footer wrap-js spit-html theme-toggle-js
                                      nav-bar head-hiccup wrap-template source-feeds
                                      parse-org-table]]))
-
-(load-datalevin-pod!)
 
 ;; ---------------------------------------------------------------------------
 ;; JS (loaded from resources/ at build time)
 ;; ---------------------------------------------------------------------------
 
 (def ^:private stats-js (slurp "resources/bone-stats.js"))
-
-;; db-path is resolved lazily inside generate-json! / generate-html!
-;; so loading this namespace doesn't force a config read.
 
 ;; ---------------------------------------------------------------------------
 ;; Time helpers
@@ -69,7 +53,7 @@
   per-source; a global count would skew the report/email ratio)."
   [db source-name]
   (let [threshold (java.util.Date. (- (System/currentTimeMillis) one-year-ms))]
-    (-> (d/q '[:find (count ?e)
+    (-> (dq '[:find (count ?e)
                :in $ ?threshold ?src
                :where
                [?e :email/source ?src]
@@ -82,7 +66,7 @@
 (defn all-participants
   "Fetch all participant entities from the database."
   [db]
-  (d/q '[:find ?email ?source ?since
+  (dq '[:find ?email ?source ?since
          :where
          [?e :participant/email ?email]
          [?e :participant/source ?source]
@@ -92,7 +76,7 @@
 (defn all-contributors
   "Fetch participants who have submitted code (contributor-since is set)."
   [db]
-  (d/q '[:find ?email ?source ?since
+  (dq '[:find ?email ?source ?since
          :where
          [?e :participant/email ?email]
          [?e :participant/source ?source]
@@ -284,7 +268,7 @@
         contributors (filter this-source? (all-contributors db))
         participants (filter this-source? (all-participants db))
         all-votes    (votes-by-report
-                      (d/q '[:find ?r ?val ?voter ?emid
+                      (dq '[:find ?r ?val ?voter ?emid
                              :where
                              [?v :vote/report ?r]
                              [?v :vote/value  ?val]
@@ -408,7 +392,7 @@
 ;; data.org rendering
 ;; ---------------------------------------------------------------------------
 
-;; parse-org-table is provided by bone.html-bb (shared with bone-docs).
+;; parse-org-table is provided by bone.html-bb (shared with bone.docs-bb).
 
 (defn- strip-dead-data-links
   "Remove individual org links [[target][label]] whose file does not exist.
@@ -539,73 +523,26 @@
          (h/raw (wrap-template "tpl-stats" tpl-stats))]
         (h/raw (wrap-template "tpl-footer" tpl-footer))]]))))
 
-;; ---------------------------------------------------------------------------
-;; Main
-;; ---------------------------------------------------------------------------
+(defn write-stats-json!
+  "Write reports/stats.json for `source-name`: `reports` are its
+  reports as bone-export pulled them, `maintainers` the count of its
+  current maintainers."
+  [out-file db source-name maintainers reports]
+  (let [stats   (compute-stats reports db source-name maintainers)
+        ;; Bundle the data.html view model (KPI cards + chart specs)
+        ;; into stats.json so the data.html shell can render entirely
+        ;; client-side; raw stat keys remain for other consumers.
+        payload (assoc stats :kpis   (view-kpis stats)
+                             :charts (view-charts stats))]
+    (spit out-file (json/generate-string payload {:pretty true}))
+    (log/info "Wrote" out-file "(JSON," (count reports) "reports)")))
 
-(def ^:private stats-pull-pattern
-  ;; compute-stats only reads dates, type, close-reason, author and
-  ;; subject -- never headers-edn, relations or patches.  A dedicated
-  ;; lean pattern keeps the all-reports re-pull cheap at scale, where
-  ;; the shared report-pull-pattern would drag headers-edn (pulled
-  ;; thrice per report) and every relation sub-tree along for nothing.
-  '[:db/id :report/type :report/message-id :report/close-reason
-    {:report/closed [:email/date-sent]}
-    {:report/email [:email/date-sent :email/author-address
-                    :email/author-name :email/subject :email/source]}])
-
-(defn- all-reports-lean
-  "Like `all-reports` but with `stats-pull-pattern`."
-  [db]
-  (->> (dq (list :find (list 'pull '?r stats-pull-pattern)
-                 :where ['?r :report/type '_])
-           db)
-       (map first)))
-
-(defn- generate-json! [out-file source-name]
-  (let [config (load-config)
-        conn   (d/get-conn (db-path config) bone-schema {:wal? false})]
-    (try
-      (let [db       (d/db conn)
-            maints   (count (periods/current-maintainers
-                             (get (build-source-map config) source-name)))
-            reports  (filter #(= source-name (get-in % [:report/email :email/source]))
-                             (all-reports-lean db))
-            stats    (compute-stats reports db source-name maints)
-            ;; Bundle the data.html view model (KPI cards + chart specs)
-            ;; into stats.json so the data.html shell can render entirely
-            ;; client-side; raw stat keys remain for other consumers.
-            payload  (assoc stats :kpis   (view-kpis stats)
-                                  :charts (view-charts stats))]
-        (spit out-file (json/generate-string payload {:pretty true}))
-        (log/info "Wrote" out-file "(JSON," (count reports) "reports)"))
-      (finally
-        (try (d/close conn) (catch Exception _ nil))))))
-
-(defn- generate-html! [out-file out-dir source-name]
-  ;; A static shell: no stats are read here.  bone-stats.js fetches
-  ;; stats.json (discovered via meta.json) and fills the page in.
-  (let [src (some #(when (= source-name (:name %)) %)
-                  (:sources (load-config)))]
-    (spit-html out-file (render-shell out-dir source-name
-                                      (select-keys src [:website :base-url]))))
+(defn write-data-html!
+  "Write the data.html shell under `base-dir`: no stats are read here,
+  bone-stats.js fetches stats.json (discovered via meta.json) and
+  fills the page in.  Run after the data files, which the shell
+  links to when they exist."
+  [out-file base-dir source-name source-cfg]
+  (spit-html out-file (render-shell base-dir source-name
+                                    (select-keys source-cfg [:website :base-url])))
   (log/info "Wrote shell" out-file))
-
-(defn -main [& args]
-  (let [opts        (parse-cli-args args)
-        _           (when-let [t (:theme opts)] (set-theme! t))
-        html?       (= (:format opts) "html")
-        source-name (:source-name opts)
-        out-file    (:out-file opts)
-        _           (when (or (str/blank? out-file) (str/blank? source-name))
-                      (log/error "bone-stats.clj requires -o <file> and -n <source>")
-                      (System/exit 2))
-        ;; getParent is nil for a bare filename: default to ".".
-        out-dir     (or (:out-dir opts) (.getParent (io/file out-file)) ".")]
-    (io/make-parents out-file)
-    (if html?
-      (generate-html! out-file out-dir source-name)
-      (generate-json! out-file source-name))))
-;; Run only when invoked as a script, not when the file is loaded.
-(when (= (System/getProperty "babashka.file") *file*)
-  (apply -main *command-line-args*))

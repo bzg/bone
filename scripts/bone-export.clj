@@ -35,14 +35,13 @@
 ;;   bb export --topics-filter a,b     -- only reports with one of these topics
 ;;   bb export --html-theme <name|path|url> --html-page-size <n>
 ;;             --html-columns <cols> --html-columns-sort <col>
-;;                           -- forwarded to the index/stats/docs sub-scripts
+;;                           -- HTML pages: theme, pagination, columns
 ;;
 ;; Environment / defaults:
 ;;   BONE_DB -- path to db (default: ./data/bone-db)
 
 (ns bone-export
-  (:require [babashka.process :as process]
-            [cheshire.core :as json]
+  (:require [cheshire.core :as json]
             [clojure.string :as str]
             [clojure.java.io :as io]
             [taoensso.timbre :as log]
@@ -67,6 +66,9 @@
             [bone.html-bb :refer [set-theme! head-hiccup footer-css theme-toggle-css bone-footer
                                   wrap-js spit-html theme-toggle-js nav-bar
                                   feed-url]]
+            [bone.index-bb :refer [write-index!]]
+            [bone.stats-bb :refer [write-stats-json! write-data-html!]]
+            [bone.docs-bb :refer [write-docs!]]
             [hiccup2.core :as h]))
 
 (load-datalevin-pod!)
@@ -1228,38 +1230,6 @@
     (write! "announcements-open.ics"   "events (open)"   (remove :closed? tagged))
     (write! "announcements-closed.ics" "events (closed)" (filter :closed? tagged))))
 
-(defn dump-html!
-  "Generate the index.html shell for a single source.  The shell is
-  data-independent: bone-index.clj reads only source metadata from
-  all-open.json, and the client fetches the reports at runtime."
-  [base-dir reports-dir cli-args]
-  (let [json-file (str reports-dir "/all-open.json")]
-    (apply process/shell "bb" "scripts/bone-index.clj"
-           "-o" (str base-dir "/index.html")
-           "--json" json-file
-           "--dir" reports-dir
-           cli-args)))
-
-(defn dump-stats!
-  "Generate stats for a single source."
-  [base-dir reports-dir source-name format cli-args]
-  (let [dir      (if (= format "html") base-dir reports-dir)
-        out-file (str dir (if (= format "html") "/data.html" "/stats.json"))]
-    (apply process/shell "bb" "scripts/bone-stats.clj"
-           (if (= format "html") "html" "json")
-           "-o" out-file
-           "-n" source-name
-           cli-args)))
-
-(defn dump-docs!
-  "Generate docs.html for a single source."
-  [base-dir source-name cli-args]
-  (apply process/shell "bb" "scripts/bone-docs.clj"
-         "-o" (str base-dir "/docs.html")
-         "--dir" base-dir
-         "-n" source-name
-         cli-args))
-
 ;; ---------------------------------------------------------------------------
 ;; Per-type export
 ;; ---------------------------------------------------------------------------
@@ -1486,8 +1456,10 @@
 
 (defn export-source!
   "Export a single source: the formats :export-formats enables for it,
-  plus all-open.json and all-closed.json (used by index.html) always."
-  [reports base-dir source-name source-map maintainers-map cli-extra]
+  plus all-open.json and all-closed.json (used by index.html) always.
+  `reports` are the reports to publish, `all-reports` every report of
+  the source: the statistics ignore the CLI filters."
+  [reports base-dir source-name source-map maintainers-map html-opts all-reports]
   (let [reports-dir (str base-dir "/reports")
         patches-dir (str base-dir "/patches")
         events-dir  (str base-dir "/events")
@@ -1511,10 +1483,16 @@
     (dump-events! reports events-dir)
     (dump-events-filtered! scope ef)
     (dump-events-ics! reports events-dir source-name)
-    (dump-stats! base-dir reports-dir source-name "json" cli-extra)
-    (dump-docs! base-dir source-name cli-extra)
-    (dump-html! base-dir reports-dir cli-extra)
-    (dump-stats! base-dir reports-dir source-name "html" cli-extra)))
+    ;; The HTML shells come last: they link to the data files that exist.
+    (let [db  (ctx-db)
+          cfg (get source-map source-name)]
+      (write-stats-json! (str reports-dir "/stats.json") db source-name
+                         (count (periods/current-maintainers cfg)) all-reports)
+      (write-docs! (str base-dir "/docs.html") base-dir db (ctx-config) source-name cfg)
+      (write-index! (str base-dir "/index.html") reports-dir
+                    (assoc (source-metadata source-name source-map) :source source-name)
+                    html-opts)
+      (write-data-html! (str base-dir "/data.html") base-dir source-name cfg))))
 
 ;; ---------------------------------------------------------------------------
 ;; Main
@@ -1565,11 +1543,11 @@
   public/<slug>.  Returns nil when the source has no reports and no
   previous export, else the relative paths of the files that are new,
   changed or gone (see `keep-unchanged-mtimes!`)."
-  [{:keys [source-map maintainers-map all-reps cli-tf drop-cutoff cli-extra
+  [{:keys [source-map maintainers-map all-reps cli-tf drop-cutoff html-opts
            min-priority min-status]}
    src-name]
-  (let [reports   (filter-reports all-reps {:source       src-name
-                                            :min-priority min-priority
+  (let [src-reps  (filter-reports all-reps {:source src-name})
+        reports   (filter-reports src-reps {:min-priority min-priority
                                             :min-status   min-status})
         rt        (get-in source-map [src-name :report-types])
         reports   (if rt (filter #(contains? rt (:report/type %)) reports) reports)
@@ -1587,7 +1565,7 @@
         (try
           (delete-dir! (io/file staging))
           (export-source! reports staging src-name
-                          source-map maintainers-map cli-extra)
+                          source-map maintainers-map html-opts src-reps)
           (let [changed (keep-unchanged-mtimes! staging final-dir)]
             (atomic-swap-dir! staging final-dir)
             changed)
@@ -1614,8 +1592,8 @@
         (println (str "bone: exported " (str/join ", " srcs)))))))
 
 (defn -main [& args]
-  (let [{:keys [format source-name min-priority min-status theme page-size closed-retention
-                topics-filter html-columns html-columns-sort force-all?]
+  (let [{:keys [format source-name min-priority min-status theme closed-retention
+                topics-filter force-all?]
          :as opts}
         (update (parse-cli-args args) :format #(or % "all"))
         config     (load-config)
@@ -1671,16 +1649,8 @@
                                      :all-reps        (all-reports-by-date db)
                                      :cli-tf          cli-tf
                                      :drop-cutoff     drop-cutoff
-                                     ;; Flags forwarded to the index/stats/docs
-                                     ;; sub-scripts: an explicit whitelist rebuilt from
-                                     ;; the parsed flags (raw-token subtraction used to
-                                     ;; strip flags whose value collided, e.g. with the
-                                     ;; format name).
-                                     :cli-extra       (cond-> []
-                                                        effective-theme   (into ["--html-theme" effective-theme])
-                                                        page-size         (into ["--html-page-size" (str page-size)])
-                                                        html-columns      (into ["--html-columns" html-columns])
-                                                        html-columns-sort (into ["--html-columns-sort" html-columns-sort]))
+                                     :html-opts       (select-keys opts [:page-size :html-columns
+                                                                         :html-columns-sort])
                                      :min-priority    min-priority
                                      :min-status      min-status}]
                     (binding [*export-ctx* (build-export-ctx db votes config)]

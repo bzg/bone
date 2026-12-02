@@ -1,18 +1,12 @@
-#!/usr/bin/env bb
+;; Copyright (c) 2026 Bastien Guerry <bzg@gnu.org>
+;; SPDX-License-Identifier: EPL-2.0
+;; License-Filename: LICENSES/EPL-2.0.txt
 
-;; bone-docs.clj -- Generate public/<source>/docs.html from resources/docs-tpl.org.
-;;
-;; Reads the org template and substitutes source-specific labels and
-;; commands into the unified table, based on merged config
-;; (defaults -> global -> per-source).
-;;
-;; Usage:
-;;   bb scripts/bone-docs.clj -n my-source -o out.html  -> writes out.html
-;;
-;; -o is required (the public/<source>/... layout means there is no
-;; single sensible default).  --dir defaults to the directory of -o.
-
-(ns bone-docs
+(ns bone.docs-bb
+  "public/<source>/docs.html: resources/docs-tpl.org with the source's
+  labels and commands substituted in (defaults -> global -> per-source),
+  plus the maintainers and the reproducible config.  Written by
+  bone-export."
   (:require [clojure.java.io :as io]
             [clojure.java.shell]
             [clojure.string :as str]
@@ -20,19 +14,15 @@
             [taoensso.timbre :as log]
             [bone.common :refer [default-labels default-commands close-reasons
                                     resolve-labels-map resolve-commands-map
-                                    resolve-command-syntax
-                                    bone-schema]]
-            [bone.config :refer [load-config db-path build-source-map]]
-            [bone.export :refer [reproducible-config-str parse-cli-args load-mailmap]]
+                                    resolve-command-syntax]]
+            [bone.export :refer [reproducible-config-str load-mailmap]]
             [bone.periods :as periods]
-            [bone.common-bb :refer [load-datalevin-pod! dq]]
-            [bone.html-bb :refer [set-theme! head-hiccup
+            [bone.common-bb :refer [dq]]
+            [bone.html-bb :refer [head-hiccup
                                      footer-css theme-toggle-css bone-footer wrap-js
                                      spit-html theme-toggle-js nav-bar
                                      org-inline parse-org-table
                                      source-feeds]]))
-
-(load-datalevin-pod!)
 
 ;; ---------------------------------------------------------------------------
 ;; Build the org table from resolved labels + commands
@@ -394,52 +384,28 @@
           [:pre [:code (str/trim edn)]])))
 
 ;; ---------------------------------------------------------------------------
-;; Main
+;; Page
 ;; ---------------------------------------------------------------------------
 
-(defn -main [& args]
-  (let [{:keys [out-file out-dir source-name theme]} (parse-cli-args args)
-        config      (load-config)
-        _           (set-theme! (or theme (:theme config)))
-        source-map  (when config (build-source-map config))
-        source-cfg  (get source-map source-name)
-        labels      (if source-cfg (resolve-labels-map source-cfg) default-labels)
-        cmds        (if source-cfg (resolve-commands-map source-cfg) default-commands)
-        prefix      (if (= :strict (resolve-command-syntax source-cfg)) "!" "")
-        _           (when (str/blank? out-file)
-                      (binding [*out* *err*]
-                        (log/error "bone-docs.clj requires -o <file>"))
-                      (System/exit 2))
-        effective-dir (or out-dir (.getParent (io/file out-file)))
-        ;; Load DB for maintainer names
-        conn        (d/get-conn (db-path config) bone-schema {:wal? false})
-        ;; try/finally so the connection is closed even when the template
-        ;; slurp or rendering throws (same pattern as the other scripts).
-        html        (try
-                      (let [db          (d/db conn)
-                            sections    (list (maintainers-section db source-name source-cfg)
-                                              (configuration-section config source-name))
-                            org-text    (-> (slurp "resources/docs-tpl.org")
-                                            (substitute-version (bone-version))
-                                            (substitute-source-links source-cfg)
-                                            (substitute-template labels cmds prefix))
-                            body-html   (org->html org-text)
-                            has-ical?   (.exists (io/file effective-dir "events"
-                                                          "announcements.ics"))]
-                        (docs-page body-html sections {:ical has-ical?
-                                              :website (:website source-cfg)
-                                              :source source-name
-                                              :feeds (source-feeds
-                                                      (str (io/file effective-dir "reports"))
-                                                      source-name (:base-url source-cfg))}))
-                      (finally
-                        (try (d/close conn) (catch Exception _ nil))))]
-    (io/make-parents out-file)
-    (spit-html out-file html)
-    ;; Routine progress on stdout (captured in the export log), not stderr:
-    ;; the cron notification is an explicit summary line in bone-export.clj.
+(defn write-docs!
+  "Write docs.html for `source-name` to `out-file`, under `base-dir`
+  (where events/ and reports/ already are)."
+  [out-file base-dir db config source-name source-cfg]
+  (let [labels    (if source-cfg (resolve-labels-map source-cfg) default-labels)
+        cmds      (if source-cfg (resolve-commands-map source-cfg) default-commands)
+        prefix    (if (= :strict (resolve-command-syntax source-cfg)) "!" "")
+        sections  (list (maintainers-section db source-name source-cfg)
+                        (configuration-section config source-name))
+        org-text  (-> (slurp "resources/docs-tpl.org")
+                      (substitute-version (bone-version))
+                      (substitute-source-links source-cfg)
+                      (substitute-template labels cmds prefix))
+        has-ical? (.exists (io/file base-dir "events" "announcements.ics"))]
+    (spit-html out-file
+               (docs-page (org->html org-text) sections
+                          {:ical    has-ical?
+                           :website (:website source-cfg)
+                           :source  source-name
+                           :feeds   (source-feeds (str (io/file base-dir "reports"))
+                                                  source-name (:base-url source-cfg))}))
     (log/info "Wrote" out-file)))
-
-;; Run only when invoked as a script, not when the file is loaded.
-(when (= (System/getProperty "babashka.file") *file*)
-  (apply -main *command-line-args*))

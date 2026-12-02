@@ -1,28 +1,19 @@
-#!/usr/bin/env bb
+;; Copyright (c) 2026 Bastien Guerry <bzg@gnu.org>
+;; SPDX-License-Identifier: EPL-2.0
+;; License-Filename: LICENSES/EPL-2.0.txt
 
-;; bone-index.clj -- Generate the reports index HTML shell.
-;;
-;; Reads the envelope of all-open.json (produced by bone-export) for
-;; the source metadata, then builds a standalone HTML shell.  The page
-;; embeds no report data: the inlined JS fetches the reports and does
-;; the rendering, filtering, sorting, theme toggle and URL permalink
-;; state.
-;;
-;; Usage (normally invoked per source by bone-export.clj):
-;;   bb scripts/bone-index.clj -o <out.html> --json <all-open.json>
-;;
-;; --json and -o are required (the public/<source>/... layout means
-;; there is no single sensible default).  --dir defaults to the
-;; directory of --json.
-
-(ns bone-index
+(ns bone.index-bb
+  "The reports index page, public/<source>/index.html: a standalone
+  HTML shell that embeds no report data.  The inlined JS fetches the
+  reports and does the rendering, filtering, sorting, theme toggle and
+  URL permalink state.  Written by bone-export."
   (:require [cheshire.core :as json]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [hiccup2.core :as h]
             [taoensso.timbre :as log]
-            [bone.export :refer [parse-cli-args escape-script-payload]]
-            [bone.html-bb :refer [set-theme! head-hiccup page-title source-feeds
+            [bone.export :refer [escape-script-payload]]
+            [bone.html-bb :refer [head-hiccup page-title source-feeds
                                      footer-css theme-toggle-css
                                      bone-footer wrap-js spit-html
                                      noscript-banner wrap-template
@@ -230,17 +221,18 @@
 ;; The shell embeds no report data: only stable metadata (source
 ;; name/type, RSS/ICS presence) shapes the markup, so the file does not
 ;; change when reports do.
-(defn index-page [reports-dir envelope page-size columns columns-sort]
+(defn index-page
+  "`meta` is the source's metadata as written in meta.json (:source,
+  :source-type, :website, :contribute-url, :base-url)."
+  [reports-dir meta page-size columns columns-sort]
   (let [mask-css     (columns-mask-css columns)
-        source-type  (get envelope "source-type")
-        source-name  (get envelope "source")
-        website      (get envelope "website")
-        contribute   (get envelope "contribute-url")
+        {source-name :source website :website contribute :contribute-url} meta
+        source-type  (some-> (:source-type meta) name)
         title        (page-title "Reports" source-name)
-        feeds        (source-feeds reports-dir source-name (get envelope "base-url"))
+        feeds        (source-feeds reports-dir source-name (:base-url meta))
         ;; ICS lives one level up from reports-dir, in events/
-        base-dir     (.getParent (clojure.java.io/file reports-dir))
-        has-ical?    (and base-dir (.exists (clojure.java.io/file base-dir "events" "announcements.ics")))
+        base-dir     (.getParent (io/file reports-dir))
+        has-ical?    (and base-dir (.exists (io/file base-dir "events" "announcements.ics")))
         ;; Sortable column headers: focusable (tabindex) with an Enter/
         ;; Space handler (thSortKey in bone-index.js) so keyboard users
         ;; can sort; aria-sort is maintained by the JS.
@@ -321,32 +313,12 @@
         (h/raw (wrap-template "js-tpl" tpl-body))
         [:script (h/raw (page-js source-type page-size columns-sort))]]]))))
 
-;; ---------------------------------------------------------------------------
-;; Main
-;; ---------------------------------------------------------------------------
-
-(defn -main [& args]
-  (let [{:keys [out-file json-file out-dir theme page-size html-columns html-columns-sort]}
-        (parse-cli-args args)
-        _            (when theme (set-theme! theme))
-        columns      (parse-columns html-columns)
-        columns-sort (resolve-columns-sort html-columns-sort)]
-    (when (or (str/blank? json-file) (str/blank? out-file))
-      (binding [*out* *err*]
-        (log/error "bone-index.clj requires --json <file> and -o <file>"))
-      (System/exit 2))
-    (let [;; getParent is nil for a bare filename: default to ".".
-          reports-dir (or out-dir (.getParent (clojure.java.io/file json-file)) ".")]
-      (io/make-parents out-file)
-      (let [envelope (json/parse-string (slurp json-file))
-            n-open   (count (get envelope "reports"))
-            html     (index-page reports-dir envelope page-size columns columns-sort)]
-        (spit-html out-file html)
-        ;; Log to stdout (not stderr): this is routine progress, captured in
-        ;; the export log, not a cron-mail trigger.  Real errors still go to
-        ;; stderr above.
-        (log/info "Wrote shell" out-file "(" n-open "open reports in JSON)")))))
-
-;; Run only when invoked as a script, not when the file is loaded.
-(when (= (System/getProperty "babashka.file") *file*)
-  (apply -main *command-line-args*))
+(defn write-index!
+  "Write the index shell to `out-file`.  `opts` are bone-export's CLI
+  options: :page-size, :html-columns, :html-columns-sort."
+  [out-file reports-dir meta {:keys [page-size html-columns html-columns-sort]}]
+  (io/make-parents out-file)
+  (spit-html out-file (index-page reports-dir meta page-size
+                                  (parse-columns html-columns)
+                                  (resolve-columns-sort html-columns-sort)))
+  (log/info "Wrote shell" out-file))

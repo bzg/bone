@@ -65,7 +65,8 @@
 (def ^:private theme-atom (atom nil))
 
 (defn set-theme!
-  "Set the resolved theme from a name, path, or URL. Called by each script at startup."
+  "Set the resolved theme from a name, path, or URL.  Called once by
+  bone-export, before any page is rendered."
   [theme]
   (reset! theme-atom (resolve-css-theme theme)))
 
@@ -300,7 +301,7 @@
      (list " -- " [:a {:href website} (or source "Website")]))])
 
 ;; ---------------------------------------------------------------------------
-;; Org-mode inline link conversion (shared by bone-docs, bone-stats)
+;; Org-mode inline link conversion (shared by bone.docs-bb, bone.stats-bb)
 ;; ---------------------------------------------------------------------------
 
 (defn org-inline-links
