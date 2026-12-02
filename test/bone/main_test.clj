@@ -1,6 +1,5 @@
 (ns bone.main-test
   (:require [clojure.test :refer [deftest is testing]]
-            [bone.common :as common]
             [bone.digest :as digest]
             [bone.test-helpers :as th]
             [datalevin.core :as d]
@@ -212,8 +211,7 @@
 (deftest try-digest-skips-an-email-already-digested
   (testing "An email stored and digested by an earlier pass is not
             digested again when its mailbox presents it anew."
-    (let [db-path (str "/tmp/bone-test-" (System/currentTimeMillis))
-          conn    (d/get-conn db-path common/bone-schema)
+    (let [{:keys [conn] :as ctx} (th/setup-db!)
           calls   (atom 0)]
       (try
         (let [{:keys [tempids]} (d/transact! conn [{:db/id -1
@@ -227,4 +225,4 @@
                         "<td@test.org>" nil)))
             (is (zero? @calls) "process-email! must not run again")))
         (finally
-          (th/teardown! {:conn conn :db-path db-path}))))))
+          (th/teardown! ctx))))))

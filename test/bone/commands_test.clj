@@ -15,28 +15,6 @@
   (commands/build-source-commands
    {:command-syntax (if strict? :strict :loose)}))
 
-;; ---------------------------------------------------------------------------
-;; Barewords (simple + negative)
-;; ---------------------------------------------------------------------------
-
-(deftest word-loose-accepts-both-forms
-  (let [sc (src-cmds false)]
-    (testing "bare form"
-      (is (some? (commands/detect-words :bug "Closed.\n" sc))))
-    (testing "!-prefixed form"
-      (is (some? (commands/detect-words :bug "!Closed.\n" sc))))))
-
-(deftest word-strict-rejects-bare-form
-  (let [sc (src-cmds true)]
-    (testing "bare form rejected"
-      (is (nil? (commands/detect-words :bug "Closed.\n" sc))))
-    (testing "!-prefixed form accepted"
-      (is (some? (commands/detect-words :bug "!Closed.\n" sc))))))
-
-;; ---------------------------------------------------------------------------
-;; Colon-line commands (-by, Deadline, Topic, Superseded-by) and negatives
-;; ---------------------------------------------------------------------------
-
 (defn- detect-with [strict? body]
   (let [sc (src-cmds strict?)]
     (commands/detect-lines :bug body nil nil (:line-patterns sc))))
@@ -68,42 +46,22 @@
     (is (= "o'brien@x.org"
            (:email-address (first (detect-with false "Acked-by: o'brien@x.org\n")))))))
 
-(deftest line-loose-accepts-bang-prefix
-  ;; The bare forms are detect-lines-test's, in strict equality.
-  (testing "-by line"
-    (is (seq (detect-with false "!Acked-by: a@b.com\n"))))
-  (testing "Deadline"
-    (is (seq (detect-with false "!Deadline: 2026-06-15\n"))))
-  (testing "Negative unset (Not X)"
-    (is (seq (detect-with false "!Not acked\n"))))
-  (testing "No X form"
-    (is (seq (detect-with false "!No deadline\n"))))
-  (testing "Superseded-by"
-    (is (seq (detect-with false "!Superseded-by: <msg@example.com>\n"))))
-  (testing "Supersedes"
-    (is (seq (detect-with false "!Supersedes: <msg@example.com>\n"))))
-  (testing "Not supersedes"
-    (is (seq (detect-with false "!Not supersedes: <msg@example.com>\n")))))
-
-(deftest line-strict-rejects-bare-form
-  (testing "-by line"
-    (is (empty? (detect-with true "Acked-by: a@b.com\n")))
-    (is (seq    (detect-with true "!Acked-by: a@b.com\n"))))
-  (testing "Deadline"
-    (is (empty? (detect-with true "Deadline: 2026-06-15\n")))
-    (is (seq    (detect-with true "!Deadline: 2026-06-15\n"))))
-  (testing "Not acked"
-    (is (empty? (detect-with true "Not acked\n")))
-    (is (seq    (detect-with true "!Not acked\n"))))
-  (testing "Superseded-by"
-    (is (empty? (detect-with true "Superseded-by: <msg@example.com>\n")))
-    (is (seq    (detect-with true "!Superseded-by: <msg@example.com>\n"))))
-  (testing "Supersedes"
-    (is (empty? (detect-with true "Supersedes: <msg@example.com>\n")))
-    (is (seq    (detect-with true "!Supersedes: <msg@example.com>\n"))))
-  (testing "Not supersedes"
-    (is (empty? (detect-with true "Not supersedes: <msg@example.com>\n")))
-    (is (seq    (detect-with true "!Not supersedes: <msg@example.com>\n")))))
+(deftest bang-prefix-is-optional-when-loose-required-when-strict
+  (testing "barewords"
+    (is (some? (commands/detect-words :bug "Closed.\n" (src-cmds false))))
+    (is (some? (commands/detect-words :bug "!Closed.\n" (src-cmds false))))
+    (is (nil?  (commands/detect-words :bug "Closed.\n" (src-cmds true))))
+    (is (some? (commands/detect-words :bug "!Closed.\n" (src-cmds true)))))
+  ;; One line per shape of line pattern: address, date, topics,
+  ;; message-id, and no value (Not X, No X).
+  (doseq [line ["Acked-by: a@b.com" "Deadline: 2026-06-15" "Topics: parser"
+                "Superseded-by: <msg@example.com>" "Not supersedes: <msg@example.com>"
+                "Not acked" "No deadline"]]
+    (testing line
+      (is (seq    (detect-with false (str line "\n"))))
+      (is (seq    (detect-with false (str "!" line "\n"))))
+      (is (empty? (detect-with true (str line "\n"))))
+      (is (seq    (detect-with true (str "!" line "\n")))))))
 
 ;; ---------------------------------------------------------------------------
 ;; build-source-commands shape
@@ -247,6 +205,13 @@
         (is (nil? vote))))
     (testing ":no-carrier drops them"
       (is (= [:acked-by] (mapv :id (:lines (plan :bug :no-carrier))))))
+    (testing ":annotations keeps the annotations only: no trigger, no vote"
+      (let [{:keys [words lines vote]} (plan :request :annotations)]
+        (is (= {:report/urgent true} words))
+        (is (= [:supersedes] (mapv :id lines)))
+        (is (nil? vote)))
+      (is (nil? (:vote (commands/command-plan report :request (email "bob@x.org" "+1\n")
+                                              {} false :annotations)))))
     (testing "a reporter cannot ack their own report, by word or by line"
       (let [{:keys [words lines]}
             (commands/command-plan report :bug

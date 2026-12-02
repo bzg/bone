@@ -1,11 +1,10 @@
 (ns bone.ingest-test
   "Unit tests for bone.ingest -- ICS attachment data extraction
   and composite-source dedup."
-  (:require [clojure.java.io :as io]
-            [clojure.test :refer [deftest is testing]]
+  (:require [clojure.test :refer [deftest is testing]]
             [datalevin.core :as d]
-            [bone.common :as common]
-            [bone.ingest :as ingest]))
+            [bone.ingest :as ingest]
+            [bone.test-helpers :as th]))
 
 ;; ---------------------------------------------------------------------------
 ;; ICS attachment data storage
@@ -153,15 +152,8 @@
 ;; so the dedup check must be source-scoped.
 ;; ---------------------------------------------------------------------------
 
-(defn- fresh-conn []
-  (let [path (str "/tmp/bone-ingest-test-" (System/currentTimeMillis) "-" (rand-int 1e6))]
-    {:conn (d/get-conn path common/bone-schema) :path path}))
-
-(defn- cleanup! [{:keys [conn path]}]
-  (d/close conn)
-  (let [dir (io/file path)]
-    (when (.exists dir)
-      (doseq [f (reverse (file-seq dir))] (.delete f)))))
+(def ^:private fresh-conn th/setup-db!)
+(def ^:private cleanup! th/teardown!)
 
 (deftest email->txdata-references-header-case
   (doseq [k ["References" "references" "REFERENCES"]]

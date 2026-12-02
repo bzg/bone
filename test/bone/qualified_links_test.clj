@@ -7,50 +7,26 @@
   Validates link-rel! behaviour: posts :related-to between threaded
   reports, and additionally :resolves when the new report is a patch
   in reply to a bug or request."
-  (:require [clojure.java.io :as io]
-            [clojure.string :as str]
+  (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [datalevin.core :as d]
             [bone.commands :as commands]
-            [bone.common :as common]
-            [bone.lookup :as lookup]
             [bone.digest :as digest]
-            [bone.relations :as rel]))
+            [bone.relations :as rel]
+            [bone.test-helpers :as th]))
 
-(defn- fresh-conn []
-  (let [path (str "/tmp/bone-rel-test-" (System/currentTimeMillis) "-" (rand-int 1e6))
-        conn (d/get-conn path common/bone-schema)]
-    {:conn conn :path path}))
-
-(defn- close-and-cleanup! [{:keys [conn path]}]
-  (d/close conn)
-  (let [dir (io/file path)]
-    (when (.exists dir)
-      (doseq [f (reverse (file-seq dir))]
-        (.delete f)))))
+(def ^:private fresh-conn th/setup-db!)
+(def ^:private close-and-cleanup! th/teardown!)
 
 (defn- mk-email!
   "Insert an email and return its eid."
   [conn mid author date]
-  (d/transact! conn [{:email/id              mid
-                      :email/source          "test"
-                      :email/message-id      mid
-                      :email/message-id-hash (common/mid-hash mid)
-                      :email/subject         (str "Subject of " mid)
-                      :email/author-address  author
-                      :email/from-address    author
-                      :email/date-sent       date
-                      :email/ingested-at     date}])
-  (lookup/email-eid (d/db conn) mid))
+  (th/insert-email! conn {:mid mid :from author :date-sent date}))
 
 (defn- mk-report!
   "Insert a report tied to an email and return its eid."
   [conn mid email-eid type]
-  (d/transact! conn [{:report/message-id      mid
-                      :report/message-id-hash (common/mid-hash mid)
-                      :report/type            type
-                      :report/email           email-eid}])
-  (lookup/report-eid (d/db conn) mid))
+  (th/insert-report! conn {:mid mid :email-eid email-eid :type type}))
 
 (defn- get-relations
   "Return all relations targeting OR sourced from the given report eid,

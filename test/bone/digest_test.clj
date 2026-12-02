@@ -3,7 +3,7 @@
   Each test creates a temporary Datalevin DB, digests a few emails
   through bone.digest/process-email!, and verifies reports, commands,
   threading, votes, and permissions."
-  {:clj-kondo/config '{:lint-as {bone.digest-test/with-db clojure.core/fn}}}
+  {:clj-kondo/config '{:lint-as {bone.test-helpers/with-db clojure.core/fn}}}
   (:require [clojure.string :as str]
             [clojure.test :refer [are deftest is testing]]
             [datalevin.core :as d]
@@ -140,20 +140,8 @@
 ;; DB setup / teardown
 ;; ---------------------------------------------------------------------------
 
-(defn- setup-db! []
-  (let [db-path (str "/tmp/bone-test-" (System/nanoTime))
-        conn    (d/get-conn db-path common/bone-schema)]
-    {:conn conn :db-path db-path}))
-
+(def ^:private setup-db! th/setup-db!)
 (def ^:private teardown! th/teardown!)
-
-(defmacro ^:private with-db
-  "Run `body` with `conn` bound to a fresh, empty test database."
-  [[conn] & body]
-  `(let [ctx# (setup-db!)
-         ~conn (:conn ctx#)]
-     (try ~@body
-          (finally (teardown! ctx#)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Pending-thread (out-of-order delivery rescue)
@@ -249,7 +237,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest barewords-update-the-nearest-report
-  (with-db [conn]
+  (th/with-db [conn]
     (testing "a bug acked, flagged, owned then fixed over three replies"
       (digest-mails! conn "direct"
                      ["b"  "user"  "[BUG 9.7] agenda crashes" "Steps.\n"]
@@ -286,7 +274,7 @@
       (is (related? conn "i" "i3")))))
 
 (deftest barewords-need-a-line-start-and-a-fitting-type
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["p"  "user"  "[BUG] Punctuation" "Steps.\n"]
                    ["p1" "maint" "Re: [BUG] Punctuation" "Approved;\n" :re "p"]
@@ -311,7 +299,7 @@
         (is (some? (:report/acked r)))))))
 
 (deftest references-alone-thread-a-reply
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["b"  "user"  "[BUG] strict tag" "Strict tag.\n"]
                    ["b1" "maint" "Re: [BUG] strict tag" "Confirmed.\n" :refs ["b"]]
@@ -322,7 +310,7 @@
       (is (= 2 (count (:report/descendants r)))))))
 
 (deftest votes-are-counted-once-per-voter
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["q"  "maint"  "[POLL] Drop Emacs 27?" "Please vote.\n"]
                    ["q1" "voter1" "Re: [POLL] Drop Emacs 27?" "+1\n" :re "q"]
@@ -344,7 +332,7 @@
              (set (get-votes (d/db conn) (mid "f"))))))))
 
 (deftest by-lines-credit-a-third-party
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["b"  "user"  "[BUG] Directives" "Broken.\n"]
                    ["b1" "maint" "Re: [BUG] Directives" "Acked-by: reviewer@test.org\n" :re "b"]
@@ -360,7 +348,7 @@
           "Not acked on a closed report does not apply: only reopening does"))))
 
 (deftest lines-of-one-mail-apply-in-order
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["l"  "user"  "[BUG] Last one wins" "A bug.\n"]
                    ["l1" "admin" "Re: [BUG] Last one wins" "Acked-by: someone@test.org\nNot acked\n" :re "l"]
@@ -379,7 +367,7 @@
         (is (= "regression" (:report/topic-value r)))))))
 
 (deftest deadline-is-set-moved-and-cleared
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["d"  "user"  "[BUG] Deadline" "A bug.\n"]
                    ["d1" "admin" "Re: [BUG] Deadline" "Confirmed.\nDeadline: 2026-06-01\n" :re "d"]
@@ -392,7 +380,7 @@
     (is (nil? (:report/deadline-value (report conn "d"))))))
 
 (deftest not-closed-undoes-a-supersession
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["x"  "user"  "[BUG] Encoding edge case" "Fails.\n"]
                    ["y"  "user"  "[BUG] Input validation" "Broader.\n"]
@@ -408,7 +396,7 @@
       (is (not (related? conn "y" "x"))))))
 
 (deftest opposite-supersessions-last-one-wins
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["f"  "user" "[BUG] Fifth report" "Narrow.\n"]
                    ["g"  "user" "[BUG] Sixth report" "Broader.\nSupersedes: <f@test.org>\n"]
@@ -422,7 +410,7 @@
       (is (related? conn "g" "f")))))
 
 (deftest a-mail-opening-a-report-annotates-it-but-does-not-change-its-state
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["p" "user" "[PATCH] ox-html: fix links"
                     (str "Handle nil.\n\nFixed the regression introduced in 9.7.\n---\n" a-diff)]
@@ -446,7 +434,7 @@
       (is (related? conn "n" "b")))))
 
 (deftest a-mail-without-author-carries-no-command
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["b" "user" "[BUG] One" "First.\n"]
                    ["y" "user" "[BUG] Two" "Second.\n"])
@@ -468,7 +456,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest restricted-types-need-a-maintainer
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["a" "user"  "[ANN] My cool thing" "Look.\n"]
                    ["r" "user"  "[REL 10.0] User release" "Out.\n"]
@@ -480,7 +468,7 @@
     (is (= :announcement (:report/type (report conn "m"))))))
 
 (deftest a-release-closes-and-links-its-changes
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["c1" "admin" "[CHG 10.0] New export format" "JSON.\n"]
                    ["c2" "admin" "[CHG 10.0] Config syntax" "EDN.\n"]
@@ -493,7 +481,7 @@
       (is (related? conn c "r")))))
 
 (deftest a-private-reply-does-not-touch-a-list-report
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "public-list"
                    ["l"  "user"  "[BUG] Via the list" "A bug.\n" :headers list-headers]
                    ["l1" "admin" "Re: [BUG] Via the list" "Confirmed.\n" :re "l" :headers list-headers]
@@ -505,7 +493,7 @@
       (is (nil? (:report/owned r)) "nor are its commands applied"))))
 
 (deftest an-email-without-source-is-skipped
-  (with-db [conn]
+  (th/with-db [conn]
     (d/transact! conn [(mk-email {:mid (mid "s") :subject "[BUG] No source"
                                   :from "user@test.org" :date #inst "2026-01-01"
                                   :body "A bug.\n"})])
@@ -515,7 +503,7 @@
     (is (nil? (report conn "s")))))
 
 (deftest participants-are-recorded-per-source
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["b"  "user"     "[BUG] A bug" "A bug.\n"]
                    ["b1" "maint"    "Re: [BUG] A bug" "Confirmed.\n" :re "b"]
@@ -549,7 +537,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest a-patch-in-reply-credits-its-sender-on-the-bug
-  (with-db [conn]
+  (th/with-db [conn]
     (testing "a reply attaching a patch acks and owns the bug"
       (digest-mails! conn "direct"
                      ["b"  "user"  "[BUG] Obscure failure" "No fix yet.\n"]
@@ -607,7 +595,7 @@
         (is (nil? (:report/closed r)))))))
 
 (deftest acking-needs-a-second-party
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["b"  "alice" "[BUG] Memory growth" "Heap grows.\n"]
                    ["b1" "alice" "Re: [BUG] Memory growth" "Acked.\nOwned.\n" :re "b"]
@@ -617,7 +605,7 @@
       (is (= "alice@test.org" (:report/owned-address r)) "owning one's own bug is allowed"))))
 
 (deftest a-reply-with-the-same-subject-supersedes-the-patch
-  (with-db [conn]
+  (th/with-db [conn]
     (testing "three revisions in a row, each closing the previous one"
       (digest-mails! conn "public-list"
                      ["v1" "dev" "[PATCH] A new feature" (str "First version.\n\n" a-diff)
@@ -646,7 +634,7 @@
       (is (nil? (:report/closed (report conn "e2")))))))
 
 (deftest a-revision-hands-its-commands-to-the-patch-it-replaces
-  (with-db [conn]
+  (th/with-db [conn]
     (digest-mails! conn "direct"
                    ["v1" "carol" "[PATCH parser] Refactor tokenizer" (str "Initial.\n\n" a-diff)
                     :attachments (patch-file "v1.patch")]
@@ -668,7 +656,7 @@
 ;; ---------------------------------------------------------------------------
 
 (deftest a-series-gathers-its-patches
-  (with-db [conn]
+  (th/with-db [conn]
     (testing "a cover letter and its patches, related to one another"
       (digest-mails! conn "direct"
                      ["c"  "user" "[PATCH parser 0/3] Rewrite the parser" "Intro.\n"]
