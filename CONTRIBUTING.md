@@ -120,10 +120,10 @@ Run the suite with `clj -M:test`.  Tests use `clojure.test` and live
 in `test/bone/`; add a file `test/bone/<topic>_test.clj` to extend it
 and the runner will pick it up.
 
-Fixtures for integration tests live in `resources/emails.edn`.  When
-you need to cover a new scenario in `digest_test.clj`, add a numbered
-entry to that file with a brief header comment describing the case,
-then reference it by message-id in the new assertion block.
+Scenario tests in `digest_test.clj` keep their emails next to their
+assertions: `digest-mails!` takes a few `[id from subject body & opts]`
+vectors, digests them in order in a fresh database (`with-db`), and
+the assertions follow.
 
 ## Debugging an ingest
 
@@ -134,10 +134,9 @@ When BONE does not digest an email as expected:
 - Enable verbose logging by adding a `:logging` block to `config.edn`
   (see `config.edn.example`); the per-email trace lands in the file
   you point it at.
-- Reproduce the case as a fixture: add the email to
-  `resources/emails.edn` and write an assertion in
-  `test/bone/digest_test.clj`.  Faster than cycling through an IMAP
-  fetch, and the case stays covered in CI.
+- Reproduce the case as a test: write the emails and an assertion
+  in `test/bone/digest_test.clj` (see `digest-mails!`).  Faster than
+  cycling through an IMAP fetch, and the case stays covered in CI.
 
 ## Code conventions
 

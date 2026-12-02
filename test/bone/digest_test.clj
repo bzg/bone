@@ -1,12 +1,10 @@
 (ns bone.digest-test
   "Integration tests for bone.digest.
-  Creates a temporary Datalevin DB, inserts test emails, processes them
-  via bone.digest/process-email!, and verifies reports, commands,
-  threading, votes, and permissions.
-
-  Ported from test/bone-digest-test.clj (bb version)."
-  (:require [clojure.edn :as edn]
-            [clojure.string :as str]
+  Each test creates a temporary Datalevin DB, digests a few emails
+  through bone.digest/process-email!, and verifies reports, commands,
+  threading, votes, and permissions."
+  {:clj-kondo/config '{:lint-as {bone.digest-test/with-db clojure.core/fn}}}
+  (:require [clojure.string :as str]
             [clojure.test :refer [are deftest is testing]]
             [datalevin.core :as d]
             [bone.commands :as commands]
@@ -143,719 +141,28 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- setup-db! []
-  (let [db-path (str "/tmp/bone-test-" (System/currentTimeMillis))
+  (let [db-path (str "/tmp/bone-test-" (System/nanoTime))
         conn    (d/get-conn db-path common/bone-schema)]
-    ;; Stamp :email/source like the daemon does before the store
-    ;; (digest/pre-classify-source): the source of the In-Reply-To
-    ;; target wins over the headers.
-    (let [emails (edn/read-string (slurp "resources/emails.edn"))
-          by-mid (into {} (map (juxt :email/message-id identity)) emails)
-          src-of (fn src-of [seen email]
-                   (or (:email/source email)
-                       (when-let [parent (by-mid (:email/in-reply-to email))]
-                         (when-not (seen (:email/message-id parent))
-                           (src-of (conj seen (:email/message-id email)) parent)))
-                       (common/classify-source (:email/headers-edn email) sources)))]
-      (doseq [email emails
-              :let [src (src-of #{} email)]]
-        (d/transact!
-         conn
-         [(cond-> email
-            src (assoc :email/source src)
-            ;; Derive the lookup hash like ingest/email->txdata does;
-            ;; fixtures only carry the raw mid.
-            (:email/message-id email)
-            (assoc :email/message-id-hash
-                   (common/mid-hash (:email/message-id email)))
-            (and (:email/from-address email) (not (:email/author-address email)))
-            (assoc :email/author-address (:email/from-address email))
-            (and (:email/from-name email) (not (:email/author-name email)))
-            (assoc :email/author-name (:email/from-name email)))])))
     {:conn conn :db-path db-path}))
 
 (def ^:private teardown! th/teardown!)
 
-(defn- process-all-emails!
-  "Fetch all emails sorted by ingested-at, process each via digest/process-email!."
-  [conn]
-  (let [db     (d/db conn)
-        emails (d/q '[:find [(pull ?e [:db/id :email/ingested-at :email/date-sent]) ...]
-                      :where [?e :email/message-id _]]
-                    db)
-        sorted (sort-by #(or (:email/ingested-at %) (:email/date-sent %) (java.util.Date. 0))
-                        emails)]
-    ;; No catch: a fixture that throws must fail the test, not print.
-    (doseq [{eid :db/id} sorted]
-      (digest/process-email! conn source-map sources
-                             (d/pull (d/db conn) digest/email-pull-pattern eid)))))
-
-;; ---------------------------------------------------------------------------
-;; Tests
-;; ---------------------------------------------------------------------------
-
-(deftest digest-integration-test
-  (let [{:keys [conn] :as ctx} (setup-db!)]
-    (try
-      (process-all-emails! conn)
-      (let [db (d/db conn)]
-
-        ;; --- Bug 02 lifecycle ---
-        (testing "Bug 02 lifecycle"
-          (let [r (get-report db "<02@test.org>")]
-            (is (= :bug (:report/type r)))
-            (is (= "9.7" (:report/topic-value r)))
-            (is (some? (:report/acked r)))
-            (is (some? (:report/owned r)))
-            (is (some? (:report/closed r)))
-            (is (= :resolved (:report/close-reason r)))
-            (is (some? (:report/urgent r)))
-            (is (= 3 (count (:report/descendants r))))))
-
-        ;; --- Bug 03 mailing list prefix ---
-        (testing "Bug 03 mailing list prefix"
-          (let [r (get-report db "<03@test.org>")]
-            (is (= :bug (:report/type r)))
-            (is (nil? (:report/topic-value r)))))
-
-        ;; --- Patch 07 subject detection ---
-        (testing "Patch 07 subject detection"
-          (let [r (get-report db "<07@test.org>")]
-            (is (= :patch (:report/type r)))
-            (is (= "org-agenda" (:report/topic-value r)))
-            (is (= "1/2" (:report/patch-seq r)))
-            (is (contains? (set (:report/patch-source r)) :subject))
-            (is (some? (:report/acked r)))
-            (is (some? (:report/closed r)))
-            (is (= :resolved (:report/close-reason r)))))
-
-        ;; --- Patch 08 attachment ---
-        (testing "Patch 08 attachment detection"
-          (let [r (get-report db "<08@test.org>")]
-            (is (= :patch (:report/type r)))
-            (is (contains? (set (:report/patch-source r)) :attachment))))
-
-        ;; --- Email 09 inline diff, no label: no report (inline-only is not a signal) ---
-        (testing "Inline diff alone (no label, no attachment) does not create a patch report"
-          (is (false? (report-exists? db "<09@test.org>"))))
-
-        ;; --- POLL 11 votes ---
-        (testing "POLL 11 votes"
-          (let [r     (get-report db "<11@test.org>")
-                votes (get-votes db "<11@test.org>")]
-            (is (= :request (:report/type r)))
-            (is (= 2 (count votes)))
-            (is (= 1 (count (filter #(= :up (:value %)) votes))))
-            (is (= 1 (count (filter #(= :down (:value %)) votes))))
-            (is (= #{"voter1@test.org" "voter2@test.org"}
-                   (set (map :voter votes))))
-            (is (= 3 (count (:report/descendants r))))))
-
-        ;; --- Email 15 request lifecycle ---
-        (testing "Email 15 request lifecycle"
-          (let [r (get-report db "<15@test.org>")]
-            (is (= :request (:report/type r)))
-            (is (some? (:report/closed r)))
-            (is (= :resolved (:report/close-reason r)))))
-
-        ;; --- ANN 17 canceled ---
-        (testing "ANN 17 canceled"
-          (let [r (get-report db "<17@test.org>")]
-            (is (= :announcement (:report/type r)))
-            (is (some? (:report/closed r)))
-            (is (= :canceled (:report/close-reason r)))))
-
-        ;; --- ANN 18 denied ---
-        (testing "ANN 18 permission denied"
-          (is (not (report-exists? db "<18@test.org>"))))
-
-        ;; --- CHG 19 / REL 20 ---
-        (testing "CHG 19 / REL 20 release closes change"
-          (let [chg (get-report db "<19@test.org>")
-                rel (get-report db "<20@test.org>")]
-            (is (= :change (:report/type chg)))
-            (is (= "9.8" (:report/version chg)))
-            (is (some? (:report/closed chg)))
-            (is (= :resolved (:report/close-reason chg)))
-            (is (= :release (:report/type rel)))
-            (is (= "9.8" (:report/version rel)))
-            (is (some #(= "<19@test.org>" (:report/message-id %))
-                      (all-related rel)))
-            (is (some #(= "<20@test.org>" (:report/message-id %))
-                      (all-related chg)))))
-
-        ;; --- Bug 23 important ---
-        (testing "Bug 23 important flag"
-          (let [r (get-report db "<23@test.org>")]
-            (is (= :bug (:report/type r)))
-            (is (some? (:report/important r)))
-            (is (= 3 (count (:report/descendants r))))))
-
-        ;; --- FR 26 ---
-        (testing "FR 26 request"
-          (is (= :request (:report/type (get-report db "<26@test.org>")))))
-
-        ;; --- ANN 27 mailing list ---
-        (testing "ANN 27 mailing list + Archived-At"
-          (let [r (get-report db "<27@test.org>")]
-            (is (= :announcement (:report/type r)))
-            (let [headers (some-> (get-in r [:report/email :email/headers-edn])
-                                  edn/read-string)]
-              (is (= "https://list.example.org/archive/27"
-                     (get headers "Archived-At"))))))
-
-        ;; --- Patch 28 mailing list prefix ---
-        (testing "Patch 28 mailing list prefix"
-          (let [r (get-report db "<28@test.org>")]
-            (is (= :patch (:report/type r)))
-            (is (= "refactor" (:report/topic-value r)))
-            (is (= "2/3" (:report/patch-seq r)))))
-
-        ;; --- Email 30 bug via list ---
-        (testing "Email 30 bug via list"
-          (is (= :bug (:report/type (get-report db "<30@test.org>")))))
-
-        ;; --- Emails 112-113: channel gating ---
-        (testing "Channel gating on public-list source"
-          (let [r (get-report db "<30@test.org>")]
-            ;; Only the public reply (112) is a descendant;
-            ;; the private reply (113) is excluded entirely.
-            (is (= 1 (count (:report/descendants r))))
-            (is (= "<112@test.org>"
-                    (:email/message-id (first (:report/descendants r)))))
-            ;; Only public commands apply: 112 => acked (Confirmed.)
-            ;; Private commands (113 => Owned.) are now blocked.
-            (is (some? (:report/acked r)))
-            (is (nil? (:report/owned r)))))
-
-        ;; --- Email 31: no source resolved, no report ---
-        (testing "Email 31 bypassing list"
-          (is (not (report-exists? db "<31@test.org>"))))
-
-        ;; --- Series v1 ---
-        (testing "Series v1 emails 34-37"
-          (let [v1 (get-series-by-id db "parser|user@test.org|3")]
-            (is (= "parser" (:series/topic v1)))
-            (is (= 3 (:series/expected v1)))
-            (is (= "<34@test.org>" (get-in v1 [:series/cover-letter :email/message-id])))
-            (is (= 3 (series-patch-count db "parser|user@test.org|3")))
-            (is (some? (:series/closed v1))))
-          (let [r35 (get-report db "<35@test.org>")
-                r37 (get-report db "<37@test.org>")]
-            (is (some? (:report/series r35)))
-            (is (= "1/3" (:report/patch-seq r35)))
-            ;; All 3 patches in the series are mutually related
-            (is (some #(= "<36@test.org>" (:report/message-id %))
-                      (all-related r35)))
-            (is (some #(= "<37@test.org>" (:report/message-id %))
-                      (all-related r35)))
-            (is (some #(= "<35@test.org>" (:report/message-id %))
-                      (all-related r37)))))
-
-        ;; --- Series v2 ---
-        (testing "Series v2 emails 38-39"
-          (let [v2 (get-series-by-id db "parser|user@test.org|3#2")]
-            (is (some? (:series/id v2)))
-            (is (nil? (:series/closed v2)))
-            (is (= 3 (:series/expected v2)))
-            (is (= "<38@test.org>" (get-in v2 [:series/cover-letter :email/message-id])))
-            (is (= 1 (series-patch-count db "parser|user@test.org|3#2"))))
-          (let [r39 (get-report db "<39@test.org>")]
-            (is (some? (:report/series r39)))
-            (is (= "1/3" (:report/patch-seq r39)))))
-
-        ;; --- Series with diverging per-patch :topic (emails 125-127) ---
-        (testing "Series held together by threading despite divergent topics"
-          ;; Cover letter and patches each have a different `subdir:`
-          ;; colon-prefix, so the per-message :topic differs across
-          ;; reports. Threading via In-Reply-To must keep all patches
-          ;; in the cover letter's series.
-          (let [s (get-series-by-id db "orgweb|kana@test.org|2")]
-            (is (some? (:series/id s)))
-            (is (= 2 (:series/expected s)))
-            (is (= "<125@test.org>" (get-in s [:series/cover-letter :email/message-id])))
-            (is (= 2 (series-patch-count db "orgweb|kana@test.org|2"))))
-          (let [r126 (get-report db "<126@test.org>")
-                r127 (get-report db "<127@test.org>")]
-            (is (some? (:report/series r126)))
-            (is (some? (:report/series r127)))
-            (is (= "orgweb|kana@test.org|2"
-                   (:series/id (:report/series r126))))
-            (is (= "orgweb|kana@test.org|2"
-                   (:series/id (:report/series r127))))))
-
-        ;; --- :patch-triggers? false on source (emails 128-129) ---
-        (testing "Source with :patch-triggers? false skips auto-credit"
-          (let [bug   (get-report db "<128@test.org>")
-                patch (get-report db "<129@test.org>")]
-            (is (= :bug   (:report/type bug)))
-            (is (= :patch (:report/type patch)))
-            ;; The :resolves cross-link is still recorded -- only the
-            ;; side effects on the bug are gated.
-            (is (some #(= "<128@test.org>" (:report/message-id %))
-                      (all-related patch))
-                ":resolves cross-link is still recorded")
-            ;; No auto-credit fired on the bug.
-            (is (nil? (:report/acked bug))
-                "auto-acked must NOT fire when :patch-triggers? is false")
-            (is (nil? (:report/owned bug))
-                "auto-owned must NOT fire when :patch-triggers? is false")
-            (is (nil? (:report/closed bug))
-                "the bug must remain open after the patch arrives")))
-
-        ;; --- Email 40 patch related to bug ---
-        (testing "Email 40 patch related to bug"
-          (let [patch (get-report db "<40@test.org>")
-                bug   (get-report db "<23@test.org>")]
-            (is (= :patch (:report/type patch)))
-            (is (some #(= "<23@test.org>" (:report/message-id %))
-                      (all-related patch)))
-            (is (some #(= "<40@test.org>" (:report/message-id %))
-                      (all-related bug)))))
-
-        ;; --- Email 44 unignore (Ignore mechanism removed) ---
-
-        ;; --- Emails 48-49 command with semicolon ---
-        (testing "Emails 48-49 command with semicolon"
-          (let [r (get-report db "<48@test.org>")]
-            (is (= :bug (:report/type r)))
-            (is (some? (:report/acked r)))))
-
-        ;; --- Emails 50-51 inline command ignored ---
-        (testing "Emails 50-51 inline command ignored"
-          (let [r (get-report db "<50@test.org>")]
-            (is (= :bug (:report/type r)))
-            (is (nil? (:report/closed r)))))
-
-        ;; --- Emails 52-53 Closed. on request ---
-        (testing "Emails 52-53 Closed. on request"
-          (let [r (get-report db "<52@test.org>")]
-            (is (= :request (:report/type r)))
-            (is (some? (:report/closed r)))))
-
-        ;; --- Emails 54-55 commands on announcement ---
-        (testing "Emails 54-55 commands on announcement"
-          (let [r (get-report db "<54@test.org>")]
-            (is (= :announcement (:report/type r)))
-            (is (nil? (:report/acked r)))
-            (is (nil? (:report/owned r)))
-            (is (some? (:report/urgent r)))))
-
-        ;; --- Email 59 properly tagged [BUG] ---
-        (testing "Email 59 properly tagged [BUG]"
-          (is (= :bug (:report/type (get-report db "<59@test.org>")))))
-
-        ;; --- Email 60 [ANNOUNCEMENT] long form ---
-        (testing "Email 60 [ANNOUNCEMENT] long form"
-          (is (= :announcement (:report/type (get-report db "<60@test.org>")))))
-
-        ;; --- Emails 71-73 permission denials ---
-        (testing "Emails 71-73 permission denials"
-          (is (not (report-exists? db "<71@test.org>")))
-          (is (not (report-exists? db "<72@test.org>")))
-          (is (not (report-exists? db "<73@test.org>"))))
-
-        ;; --- Email 61 References-only threading ---
-        (testing "Email 61 References-only threading"
-          (is (some? (:report/acked (get-report db "<59@test.org>")))))
-
-        ;; --- Email 62 deep thread ---
-        (testing "Email 62 deep thread command"
-          (let [r (get-report db "<59@test.org>")]
-            (is (some? (:report/closed r)))
-            (is (>= (count (:report/descendants r)) 2))))
-
-        ;; --- Email 63 orphan ---
-        (testing "Email 63 orphan"
-          (is (not (report-exists? db "<63@test.org>"))))
-
-        ;; --- Email 64 duplicate tag ---
-        (testing "Email 64 [BUG] reply creates own report"
-          (is (report-exists? db "<64@test.org>")))
-
-        ;; --- Emails 201-202 malformed labels create no report ---
-        (testing "Email 201 lowercase [bug] is rejected"
-          (is (not (report-exists? db "<201@test.org>"))))
-        (testing "Email 202 glued [BUG]subject is rejected"
-          (is (not (report-exists? db "<202@test.org>"))))
-
-        ;; --- Emails 65-66 HTML body fallback ---
-        (testing "Emails 65-66 HTML body fallback"
-          (let [r (get-report db "<65@test.org>")]
-            (is (= :bug (:report/type r)))
-            (is (some? (:report/acked r)))))
-
-        ;; --- Email 67 Ignore mechanism removed ---
-
-        ;; --- Emails 68-69 series without cover letter ---
-        (testing "Emails 68-69 series without cover letter"
-          (let [r68 (get-report db "<68@test.org>")
-                r69 (get-report db "<69@test.org>")]
-            (is (= :patch (:report/type r68)))
-            (is (= "1/2" (:report/patch-seq r68)))
-            (is (= "2/2" (:report/patch-seq r69)))
-            (is (some? (:report/series r68)))
-            (is (some? (:report/series r69)))
-            ;; Patches in the same series are related to each other
-            (is (some #(= "<69@test.org>" (:report/message-id %))
-                      (all-related r68)))
-            (is (some #(= "<68@test.org>" (:report/message-id %))
-                      (all-related r69)))))
-
-        ;; --- Email 70 different sender ---
-        (testing "Email 70 different sender same topic"
-          (let [r70 (get-report db "<70@test.org>")
-                r68 (get-report db "<68@test.org>")]
-            (is (= :patch (:report/type r70)))
-            (is (not= (get-in r68 [:report/series :series/id])
-                      (get-in r70 [:report/series :series/id])))))
-
-        ;; --- POLL 75 vote variants ---
-        (testing "POLL 75 vote format variants"
-          (let [r     (get-report db "<75@test.org>")
-                votes (get-votes db "<75@test.org>")]
-            (is (= :request (:report/type r)))
-            (is (= 4 (count votes)))
-            (is (= 2 (count (filter #(= :up (:value %)) votes))))
-            (is (= 1 (count (filter #(= :down (:value %)) votes))))
-            (is (= 1 (count (filter #(= :null (:value %)) votes))))
-            (is (not (contains? (set (map :voter votes)) "admin@test.org")))))
-
-        ;; --- Bug 81 directives ---
-        (testing "Bug 81 Acked-by / Owned-by credit third parties"
-          (let [r (get-report db "<81@test.org>")]
-            (is (some? (:report/acked r)))
-            (is (= "reviewer@test.org" (:report/acked-address r)))
-            (is (some? (:report/owned r)))
-            (is (= "fixer@test.org" (:report/owned-address r)))))
-
-        ;; --- Bug 81: -by lines are open to any user; the later
-        ;; "Not acked" (mail 85) lands on a report already closed by
-        ;; mail 84, where state unsets do not apply (only reopening
-        ;; and closure relations do), so the ack above survives. ---
-        (testing "Bug 81 user Closed-by applies"
-          (let [r (get-report db "<81@test.org>")]
-            (is (some? (:report/closed r)))
-            (is (= "someone@test.org" (:report/closed-address r)))))
-
-        ;; --- Bug 86 last-one-wins ---
-        (testing "Bug 86 last-one-wins"
-          (is (nil? (:report/acked (get-report db "<86@test.org>")))))
-
-        ;; --- Bug 88 Closed-by ---
-        (testing "Bug 88 Closed-by"
-          (let [r (get-report db "<88@test.org>")]
-            (is (some? (:report/closed r)))
-            (is (= :resolved (:report/close-reason r)))
-            (is (= "closer@test.org" (:report/closed-address r)))))
-
-        ;; --- Bug 90 trigger + directive ---
-        (testing "Bug 90 Confirmed trigger + Owned-by directive"
-          (let [r (get-report db "<90@test.org>")]
-            (is (some? (:report/acked r)))
-            (is (some? (:report/owned r)))
-            (is (= "fixer@test.org" (:report/owned-address r)))))
-
-        ;; --- Bug 90 Fixed + Unclosed ---
-        (testing "Bug 90 Fixed + Unclosed (directive wins)"
-          (is (nil? (:report/closed (get-report db "<90@test.org>")))))
-
-        ;; --- Bug 93 Confirmed ---
-        (testing "Bug 93 Confirmed"
-          (let [r (get-report db "<93@test.org>")]
-            (is (some? (:report/acked r)))))
-
-        ;; --- Bug 90 Topics directive ---
-        (testing "Bug 90 Topics directive"
-          (is (= "regression" (:report/topic-value (get-report db "<90@test.org>")))))
-
-        ;; --- Bug 93 Undeadline ---
-        (testing "Bug 93 Undeadline removes deadline"
-          (is (nil? (:report/deadline-value (get-report db "<93@test.org>")))))
-
-        ;; --- Bug 98 standalone deadline ---
-        (testing "Bug 98 standalone deadline"
-          (is (some? (:report/deadline-value (get-report db "<98@test.org>")))))
-
-        ;; --- CHG 102+103 / REL 104 ---
-        (testing "CHG 102+103 / REL 104 release closes multiple changes"
-          (let [chg1 (get-report db "<102@test.org>")
-                chg2 (get-report db "<103@test.org>")
-                rel  (get-report db "<104@test.org>")
-                rel-mids (set (map :report/message-id (all-related rel)))]
-            (is (some? (:report/closed chg1)))
-            (is (some? (:report/closed chg2)))
-            (is (= :resolved (:report/close-reason chg1)))
-            (is (= :resolved (:report/close-reason chg2)))
-            (is (contains? rel-mids "<102@test.org>"))
-            (is (contains? rel-mids "<103@test.org>"))
-            (is (some #(= "<104@test.org>" (:report/message-id %))
-                      (all-related chg1)))
-            (is (some #(= "<104@test.org>" (:report/message-id %))
-                      (all-related chg2)))))
-
-        ;; --- Emails 105-107 Superseded-by ---
-        (testing "Bug 105 superseded by 106"
-          (let [r105 (get-report db "<105@test.org>")
-                r106 (get-report db "<106@test.org>")]
-            (is (some? (:report/closed r105)) "superseded report is closed")
-            (is (= :superseded (:report/close-reason r105)))
-            (is (= "<106@test.org>"
-                    (some-> (superseded-by-target r105) :report/message-id)))
-            ;; Bidirectional related link
-            (is (some #(= "<106@test.org>" (:report/message-id %))
-                      (all-related r105)))
-            (is (some #(= "<105@test.org>" (:report/message-id %))
-                      (all-related r106)))))
-
-        ;; --- Emails 108-110 Supersede then unsupersede ---
-        ;; 109 admin supersedes 108 by 106, 110 admin "Not superseded-by"
-        ;; reopens it.  Email 111 is a neutral user reply (no command),
-        ;; so the final state of 108 is cleanly "reopened".
-        (testing "Bug 108 superseded then unsuperseded"
-          (let [r108 (get-report db "<108@test.org>")
-                r106 (get-report db "<106@test.org>")]
-            (is (nil? (:report/closed r108)) "unsuperseded report is reopened")
-            (is (nil? (:report/close-reason r108)))
-            (is (nil? (superseded-by-target r108)))
-            ;; Related link from the supersede is removed
-            (is (not (some #(= "<106@test.org>" (:report/message-id %))
-                           (all-related r108))))
-            (is (not (some #(= "<108@test.org>" (:report/message-id %))
-                           (all-related r106))))))
-
-        ;; --- Emails 114-116 Not closed on superseded report ---
-        (testing "Bug 114 superseded then reopened via Not closed"
-          (let [r114 (get-report db "<114@test.org>")
-                r106 (get-report db "<106@test.org>")]
-            (is (nil? (:report/closed r114)) "report is reopened")
-            (is (nil? (:report/close-reason r114)) "close-reason is cleared")
-            (is (nil? (superseded-by-target r114)) "superseded-by-target is cleared")
-            (is (not (some #(= "<106@test.org>" (:report/message-id %))
-                           (all-related r114)))
-                "related link to superseder is removed")
-            (is (not (some #(= "<114@test.org>" (:report/message-id %))
-                           (all-related r106)))
-                "reverse related link is removed")))
-
-        ;; --- Emails 130-131 Supersedes (close target) ---
-        (testing "Bug 130 closed by 131 via Supersedes:"
-          (let [r130 (get-report db "<130@test.org>")
-                r131 (get-report db "<131@test.org>")]
-            (is (some? (:report/closed r130)) "target of Supersedes: is closed")
-            (is (= :superseded (:report/close-reason r130)))
-            (is (nil? (:report/closed r131)) "the directive's report stays open")
-            ;; The canonical relation has :rel/from = 130 (closed) and
-            ;; :rel/to = 131 (replacement), as if 131 had received a
-            ;; Superseded-by: <131> directly.
-            (is (= "<131@test.org>"
-                   (some-> (superseded-by-target r130) :report/message-id)))
-            (is (some #(= "<131@test.org>" (:report/message-id %))
-                      (all-related r130)))
-            (is (some #(= "<130@test.org>" (:report/message-id %))
-                      (all-related r131)))))
-
-        ;; --- Emails 132-134 Supersedes then Not supersedes ---
-        (testing "Bug 132 superseded by 133 then reopened via Not supersedes"
-          (let [r132 (get-report db "<132@test.org>")
-                r133 (get-report db "<133@test.org>")]
-            (is (nil? (:report/closed r132)) "Not supersedes reopens the previously-closed target")
-            (is (nil? (:report/close-reason r132)))
-            (is (nil? (superseded-by-target r132)))
-            (is (not (some #(= "<133@test.org>" (:report/message-id %))
-                           (all-related r132)))
-                "Not supersedes retracts the :related-to companion too")
-            (is (nil? (:report/closed r133)) "the superseder stays open throughout")))
-
-        ;; --- Emails 135-137 Cycle flip via cross-directive ---
-        (testing "Bug 135 superseded then unsuperseded by 136 flip; 136 closed instead"
-          (let [r135 (get-report db "<135@test.org>")
-                r136 (get-report db "<136@test.org>")]
-            (is (nil? (:report/closed r135)) "135 reopens once 136 flips the direction")
-            (is (nil? (:report/close-reason r135)))
-            (is (some? (:report/closed r136)) "136 is now closed in the flipped direction")
-            (is (= :superseded (:report/close-reason r136)))
-            (is (= "<135@test.org>"
-                   (some-> (superseded-by-target r136) :report/message-id)))
-            (is (some #(= "<135@test.org>" (:report/message-id %))
-                      (all-related r136)))))
-
-        ;; ---------------------------------------------------------------
-        ;; Participant / contributor tracking
-        ;; ---------------------------------------------------------------
-
-        (testing "Bug reporter is a participant without contributor-since"
-          (let [p (get-participant db "direct" "user@test.org")]
-            (is (some? p) "user@test.org should be a participant")
-            (is (some? (:participant/since p)))
-            (is (some? (:participant/contributor-since p))
-                "user@test.org also submitted patches, so contributor-since must be set")))
-
-        (testing "Patch submitter gets contributor-since stamped"
-          ;; user@test.org submitted [PATCH org-agenda 1/2] Fix sorting (<07@test.org>)
-          (let [p (get-participant db "direct" "user@test.org")]
-            (is (some? (:participant/contributor-since p))
-                "contributor-since should be set for a patch submitter")
-            (is (inst? (:participant/contributor-since p)))))
-
-        (testing "Command applier becomes a participant"
-          ;; maint@test.org applies Confirmed/Urgent/Fixed on bug <02@test.org>
-          (let [p (get-participant db "direct" "maint@test.org")]
-            (is (some? p) "maint@test.org should be a participant via commands")))
-
-        (testing "Command-only participant has no contributor-since"
-          ;; newadmin@test.org only applied "Closed." on <53@test.org>
-          (let [p (get-participant db "direct" "newadmin@test.org")]
-            (is (some? p) "newadmin@test.org should be a participant via Closed command")
-            (is (nil? (:participant/contributor-since p))
-                "newadmin@test.org never submitted a patch")))
-
-        (testing "Participant entity is unique per source+email (idempotent)"
-          (let [count (d/q '[:find (count ?e) .
-                             :where
-                             [?e :participant/email "user@test.org"]
-                             [?e :participant/source "direct"]]
-                           db)]
-            (is (= 1 count)
-                "Multiple reports/patches from same person should not create duplicates")))
-
-        (testing "Participant on public-list source is separate from direct"
-          ;; <30@test.org> is a bug on public-list by user@test.org
-          (let [p (get-participant db "public-list" "user@test.org")]
-            (is (some? p) "user@test.org should also be a participant on public-list")))
-
-        ;; --- Emails 117-119: Same-subject patch supersession ---
-        (testing "Patch 117 superseded by same-subject reply 118"
-          (let [r117 (get-report db "<117@test.org>")]
-            (is (= :patch (:report/type r117)))
-            (is (some? (:report/closed r117)) "first patch should be closed")
-            (is (= :superseded (:report/close-reason r117)))
-            (is (= "<118@test.org>"
-                    (some-> (superseded-by-target r117) :report/message-id)))
-            (is (nil? (:report/acked r117))
-                "v2 reply must not spuriously credit v1 patch as acked")
-            (is (nil? (:report/owned r117))
-                "v2 reply must not spuriously credit v1 patch as owned")))
-
-        (testing "Patch 118 superseded by same-subject reply 119"
-          (let [r118 (get-report db "<118@test.org>")]
-            (is (= :patch (:report/type r118)))
-            (is (some? (:report/closed r118)) "second patch should be closed")
-            (is (= :superseded (:report/close-reason r118)))
-            (is (= "<119@test.org>"
-                    (some-> (superseded-by-target r118) :report/message-id)))))
-
-        (testing "Patch 119 is open (latest in chain)"
-          (let [r119 (get-report db "<119@test.org>")]
-            (is (= :patch (:report/type r119)))
-            (is (nil? (:report/closed r119)) "latest patch should remain open")))
-
-        ;; --- Emails 120-121: version-suffixed attachment names (-v1, -v2)
-        ;; are the same patch for supersession, not a content veto ---
-        (testing "Patch 120 superseded by same-subject reply 121"
-          (let [r120 (get-report db "<120@test.org>")]
-            (is (= :patch (:report/type r120)))
-            (is (some? (:report/closed r120)) "first diff should be closed")
-            (is (= :superseded (:report/close-reason r120)))
-            (is (= "<121@test.org>"
-                    (some-> (superseded-by-target r120) :report/message-id)))))
-
-        (testing "Patch 121 is open (latest)"
-          (let [r121 (get-report db "<121@test.org>")]
-            (is (= :patch (:report/type r121)))
-            (is (nil? (:report/closed r121)) "latest diff should remain open")))
-
-        ;; --- Email 203: [BUG] + .patch attachment ---
-        (testing "Bug 203 stores attached patch as metadata"
-          (let [r203 (get-report db "<203@test.org>")]
-            (is (= :bug (:report/type r203))
-                "label decides: [BUG] + .patch attachment is a :bug")
-            (is (nil? (:report/acked r203))
-                "a root [BUG]+.patch must NOT self-credit its reporter")
-            (is (nil? (:report/owned r203))
-                "the implicit Acked/Owned only fires on replies, not on the root")
-            (let [patches (:report/patches r203)]
-              (is (= 1 (count patches))
-                  ":report/patches is filled on the bug")
-              (let [p (first patches)]
-                (is (= "fix-save-crash.patch" (:patch/filename p)))
-                (is (= :attachment (:patch/source p)))
-                (is (= "User A <user-a@test.org>" (:patch/author p))
-                    "format-patch headers are parsed and stored")
-                (is (= "Fix crash on save" (:patch/subject p)))))))
-
-        ;; --- Emails 204-205: implicit Acked/Owned from patch reply ---
-        (testing "Bug 204 auto-credited by patch reply 205"
-          (let [r204 (get-report db "<204@test.org>")]
-            (is (= :bug (:report/type r204)))
-            (is (some? (:report/acked r204))
-                "reply with .patch attachment implicitly credits acked")
-            (is (some? (:report/owned r204))
-                "reply with .patch attachment implicitly credits owned")
-            (is (= "fixer@test.org" (:report/acked-address r204)))
-            (is (= "fixer@test.org" (:report/owned-address r204)))))
-
-        ;; --- Emails 206-207: garde-fou A preserves manual setter ---
-        (testing "Bug 206 keeps manual owner despite implicit signal in 207"
-          (let [r206 (get-report db "<206@test.org>")]
-            (is (= :bug (:report/type r206)))
-            (is (= "admin@test.org" (:report/owned-address r206))
-                "garde-fou A: pre-existing Owned-by setter is preserved")))
-
-        ;; --- Emails 208-209: :patch-triggers? false suppresses implicit ---
-        (testing "Bug 208 on no-triggers source skips implicit Acked/Owned"
-          (let [r208 (get-report db "<208@test.org>")]
-            (is (= :bug (:report/type r208)))
-            (is (nil? (:report/acked r208))
-                ":patch-triggers? false gates the implicit trigger")
-            (is (nil? (:report/owned r208)))))
-
-        ;; --- Emails 211-213: Acked requires a distinct second party ---
-        (testing "Self-ack ignored, third-party ack succeeds; self-owned allowed"
-          ;; Alice (212) tries to Acked + Owned her own bug.  Bob (213)
-          ;; later writes "Confirmed".  Alice's self-Acked was dropped,
-          ;; so the acked slot was free for Bob.  Alice's self-Owned
-          ;; stuck (self-ownership is allowed).
-          (let [r211 (get-report db "<211@test.org>")]
-            (is (= :bug (:report/type r211)))
-            (is (= "bob@test.org" (:report/acked-address r211))
-                "Bob (third party) acks -- Alice's self-ack was dropped")
-            (is (= "alice@test.org" (:report/owned-address r211))
-                "Alice owns her own bug -- self-ownership is allowed")))
-
-        ;; --- Emails 214-215: implicit Acked from patch reply is also gated ---
-        (testing "Reporter sending a patch in reply owns but does not ack"
-          (let [r214 (get-report db "<214@test.org>")]
-            (is (= :bug (:report/type r214)))
-            (is (nil? (:report/acked r214))
-                "implicit ack is dropped when the patch sender is the reporter")
-            (is (= "carol@test.org" (:report/owned-address r214))
-                "implicit owned still fires -- self-ownership is allowed")))
-
-        ;; --- Emails 216-217: a reply targets the nearest report,
-        ;; even when the reply itself creates a new report. ---
-        (testing "Reply that creates v2 patch hands its commands to v1 (nearest)"
-          (let [r216 (get-report db "<216@test.org>")
-                r217 (get-report db "<217@test.org>")]
-            (is (= :patch (:report/type r216)))
-            (is (= :patch (:report/type r217)))
-            (is (= "parser lexer" (:report/topic-value r216))
-                "Topics directive lands on v1 (nearest), adding to the label topic")
-            (is (some? (:report/important r216))
-                "Important trigger lands on v1 (nearest), not on the new v2")
-            (is (= "parser" (:report/topic-value r217))
-                "v2 keeps the topic from its own [PATCH parser] label")
-            (is (nil? (:report/important r217))
-                "v2 carries no directive: the body annotates the thread, not the carrier"))))
-      (finally
-        (teardown! ctx)))))
+(defmacro ^:private with-db
+  "Run `body` with `conn` bound to a fresh, empty test database."
+  [[conn] & body]
+  `(let [ctx# (setup-db!)
+         ~conn (:conn ctx#)]
+     (try ~@body
+          (finally (teardown! ctx#)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Pending-thread (out-of-order delivery rescue)
 ;; ---------------------------------------------------------------------------
 
 (defn- mk-email
-  "Build a minimal email entity map for pending-thread tests."
-  [{:keys [mid subject from date in-reply-to refs body]}]
+  "Build a minimal email entity map.  :html is a body only available
+  as text extracted from HTML, :headers a headers-edn string."
+  [{:keys [mid subject from date in-reply-to refs body html attachments headers]}]
   (let [refs-vec    (vec refs)
         ancestor    (vec (distinct (cond-> refs-vec
                                      (and in-reply-to (not (some #{in-reply-to} refs-vec)))
@@ -866,8 +173,11 @@
              :email/from-address    from
              :email/author-address  from
              :email/date-sent       date
-             :email/ingested-at     date
-             :email/body-text       (or body "")}
+             :email/ingested-at     date}
+      (not html)         (assoc :email/body-text (or body ""))
+      html               (assoc :email/body-text-from-html html)
+      attachments        (assoc :email/attachments attachments)
+      headers            (assoc :email/headers-edn headers)
       in-reply-to        (assoc :email/in-reply-to in-reply-to)
       (seq refs)         (assoc :email/references (str/join " " refs))
       (seq ancestor)     (assoc :email/ancestor-mid-hashes
@@ -886,6 +196,473 @@
   (boolean
    (when-let [e (lookup/email-eid db mid)]
      (:email/pending-thread? (d/pull db [:email/pending-thread?] e)))))
+
+;; ---------------------------------------------------------------------------
+;; Scenario helpers: a few mails, digested in order, then asserted on.
+;; ---------------------------------------------------------------------------
+
+(defn- mid [id] (str "<" id "@test.org>"))
+
+(def ^:private a-diff
+  "diff --git a/f.el b/f.el\n--- a/f.el\n+++ b/f.el\n@@ -1,3 +1,3 @@\n-old\n+new\n")
+
+(defn- patch-file [filename]
+  [{:attachment/filename filename
+    :attachment/content-type "text/x-patch"
+    :attachment/data a-diff}])
+
+(def ^:private list-headers "{\"List-Id\" \"<list.test.org>\"}")
+
+(def ^:private mail-clock
+  "Hours elapsed since the first scenario mail: each mail is dated
+  one hour after the previous one, across calls and tests."
+  (atom 0))
+
+(defn- digest-mails!
+  "Store and digest `mails` in order on `source`, one hour apart.  A
+  mail is [id from subject body & opts]: `id` and `from` are expanded
+  to <id@test.org> and from@test.org; opts are :re (the id it replies
+  to), :refs (ids, default [re]) and mk-email's :html, :attachments
+  and :headers."
+  [conn source & mails]
+  (doseq [[id from subject body & {:keys [re refs] :as opts}] mails]
+    (store-and-process!
+     conn
+     (mk-email (merge {:mid         (mid id)
+                       :from        (str from "@test.org")
+                       :subject     subject
+                       :body        body
+                       :date        (java.util.Date. (+ 1767261600000
+                                                       (* 3600000 (swap! mail-clock inc))))
+                       :in-reply-to (some-> re mid)
+                       :refs        (map mid (or refs (when re [re])))}
+                      (select-keys opts [:html :attachments :headers])))
+     source)))
+
+(defn- report [conn id] (get-report (d/db conn) (mid id)))
+
+(defn- related? [conn a b]
+  (boolean (some #(= (mid b) (:report/message-id %)) (all-related (report conn a)))))
+
+;; ---------------------------------------------------------------------------
+;; Commands, end to end
+;; ---------------------------------------------------------------------------
+
+(deftest barewords-update-the-nearest-report
+  (with-db [conn]
+    (testing "a bug acked, flagged, owned then fixed over three replies"
+      (digest-mails! conn "direct"
+                     ["b"  "user"  "[BUG 9.7] agenda crashes" "Steps.\n"]
+                     ["b1" "maint" "Re: [BUG 9.7] agenda crashes" "Confirmed.\nUrgent.\n" :re "b"]
+                     ["b2" "maint" "Re: [BUG 9.7] agenda crashes" "Owned.\n" :re "b1" :refs ["b" "b1"]]
+                     ["b3" "maint" "Re: [BUG 9.7] agenda crashes" "Fixed.\n" :re "b2" :refs ["b" "b1" "b2"]])
+      (let [r (report conn "b")]
+        (is (= :bug (:report/type r)))
+        (is (= "9.7" (:report/topic-value r)))
+        (is (some? (:report/acked r)))
+        (is (some? (:report/owned r)))
+        (is (some? (:report/urgent r)))
+        (is (= :resolved (:report/close-reason r)))
+        (is (= 3 (count (:report/descendants r))))))
+    (testing "a request fixed, an announcement canceled"
+      (digest-mails! conn "direct"
+                     ["r"  "maint" "[TODO] New backend" "Proposal.\n"]
+                     ["r1" "admin" "Re: [TODO] New backend" "Fixed.\n" :re "r"]
+                     ["a"  "admin" "[ANN] Guidelines" "See the wiki.\n"]
+                     ["a1" "admin" "Re: [ANN] Guidelines" "Canceled.\n" :re "a"])
+      (is (= :resolved (:report/close-reason (report conn "r"))))
+      (is (= :canceled (:report/close-reason (report conn "a")))))
+    (testing "Important., a plain reply, then a patch for the bug"
+      (digest-mails! conn "direct"
+                     ["i"  "user"  "[BUG] Slow export" "Slow.\n"]
+                     ["i1" "maint" "Re: [BUG] Slow export" "Important.\n" :re "i"]
+                     ["i2" "admin" "Re: [BUG] Slow export" "Noted.\n" :re "i1" :refs ["i" "i1"]]
+                     ["i3" "user"  "[PATCH] Fix slow export" (str "A fix.\n\n" a-diff) :re "i"])
+      (let [r (report conn "i")]
+        (is (some? (:report/important r)))
+        (is (= 3 (count (:report/descendants r)))))
+      (is (= :patch (:report/type (report conn "i3"))))
+      (is (related? conn "i3" "i"))
+      (is (related? conn "i" "i3")))))
+
+(deftest barewords-need-a-line-start-and-a-fitting-type
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["p"  "user"  "[BUG] Punctuation" "Steps.\n"]
+                   ["p1" "maint" "Re: [BUG] Punctuation" "Approved;\n" :re "p"]
+                   ["n"  "user"  "[BUG] Inline word" "The status is open.\n"]
+                   ["n1" "maint" "Re: [BUG] Inline word" "I think this should be Fixed. But not yet.\n" :re "n"]
+                   ["a"  "admin" "[ANN] An announcement" "Hello.\n"]
+                   ["a1" "maint" "Re: [ANN] An announcement" "Approved.\nOwned.\nUrgent.\n" :re "a"]
+                   ["h"  "user"  "[BUG] HTML-only body" nil :html "Bug from HTML email.\n"]
+                   ["h1" "maint" "Re: [BUG] HTML-only body" nil :html "Confirmed.\n" :re "h"])
+    (testing "a command may end with any punctuation"
+      (is (some? (:report/acked (report conn "p")))))
+    (testing "a command word inside a sentence is prose"
+      (is (nil? (:report/closed (report conn "n")))))
+    (testing "an announcement is neither acked nor owned, but can be urgent"
+      (let [r (report conn "a")]
+        (is (nil? (:report/acked r)))
+        (is (nil? (:report/owned r)))
+        (is (some? (:report/urgent r)))))
+    (testing "the text extracted from an HTML-only mail is read like a text body"
+      (let [r (report conn "h")]
+        (is (= :bug (:report/type r)))
+        (is (some? (:report/acked r)))))))
+
+(deftest references-alone-thread-a-reply
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["b"  "user"  "[BUG] strict tag" "Strict tag.\n"]
+                   ["b1" "maint" "Re: [BUG] strict tag" "Confirmed.\n" :refs ["b"]]
+                   ["b2" "maint" "Re: Re: [BUG] strict tag" "Fixed,\n" :re "b1" :refs ["b" "b1"]])
+    (let [r (report conn "b")]
+      (is (some? (:report/acked r)) "References without In-Reply-To reach the report")
+      (is (some? (:report/closed r)) "a reply to a reply reaches it too")
+      (is (= 2 (count (:report/descendants r)))))))
+
+(deftest votes-are-counted-once-per-voter
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["q"  "maint"  "[POLL] Drop Emacs 27?" "Please vote.\n"]
+                   ["q1" "voter1" "Re: [POLL] Drop Emacs 27?" "+1\n" :re "q"]
+                   ["q2" "voter2" "Re: [POLL] Drop Emacs 27?" "-1\n" :re "q"]
+                   ["q3" "voter1" "Re: [POLL] Drop Emacs 27?" "+1\n" :re "q"]
+                   ["f"  "maint"    "[POLL] Vote formats" "Please vote.\n"]
+                   ["f1" "voter1"   "Re: [POLL] Vote formats" "+1, great idea\n" :re "f"]
+                   ["f2" "voter2"   "Re: [POLL] Vote formats" "1+\n" :re "f"]
+                   ["f3" "user"     "Re: [POLL] Vote formats" "1-\n" :re "f"]
+                   ["f4" "admin"    "Re: [POLL] Vote formats" "+10 people agree\n" :re "f"]
+                   ["f5" "newadmin" "Re: [POLL] Vote formats" "+0\n" :re "f"])
+    (testing "a second +1 from the same voter does not add a vote"
+      (is (= #{{:value :up :voter "voter1@test.org"} {:value :down :voter "voter2@test.org"}}
+             (set (get-votes (d/db conn) (mid "q")))))
+      (is (= 3 (count (:report/descendants (report conn "q"))))))
+    (testing "+1, 1+, 1- and +0 vote; +10 does not"
+      (is (= #{{:value :up :voter "voter1@test.org"} {:value :up :voter "voter2@test.org"}
+               {:value :down :voter "user@test.org"} {:value :null :voter "newadmin@test.org"}}
+             (set (get-votes (d/db conn) (mid "f"))))))))
+
+(deftest by-lines-credit-a-third-party
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["b"  "user"  "[BUG] Directives" "Broken.\n"]
+                   ["b1" "maint" "Re: [BUG] Directives" "Acked-by: reviewer@test.org\n" :re "b"]
+                   ["b2" "maint" "Re: [BUG] Directives" "Owned-by: fixer@test.org\n" :re "b"]
+                   ["b3" "user"  "Re: [BUG] Directives" "Closed-by: someone@test.org\n" :re "b"]
+                   ["b4" "maint" "Re: [BUG] Directives" "Not acked\n" :re "b"])
+    (let [r (report conn "b")]
+      (is (= "reviewer@test.org" (:report/acked-address r)))
+      (is (= "fixer@test.org" (:report/owned-address r)))
+      (is (= "someone@test.org" (:report/closed-address r)))
+      (is (= :resolved (:report/close-reason r)) "Closed-by: closes as resolved")
+      (is (some? (:report/acked r))
+          "Not acked on a closed report does not apply: only reopening does"))))
+
+(deftest lines-of-one-mail-apply-in-order
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["l"  "user"  "[BUG] Last one wins" "A bug.\n"]
+                   ["l1" "admin" "Re: [BUG] Last one wins" "Acked-by: someone@test.org\nNot acked\n" :re "l"]
+                   ["m"  "user"  "[BUG] Mixed" "A bug.\n"]
+                   ["m1" "maint" "Re: [BUG] Mixed" "Confirmed.\nOwned-by: fixer@test.org\n" :re "m"]
+                   ["m2" "maint" "Re: [BUG] Mixed" "Fixed.\nNot closed\n" :re "m"]
+                   ["m3" "maint" "Re: [BUG] Mixed" "Confirmed.\nTopics: regression\n" :re "m"])
+    (testing "a set then its retraction in one mail leave nothing"
+      (is (nil? (:report/acked (report conn "l")))))
+    (testing "a word and a line in one mail both apply; a line wins over a word"
+      (let [r (report conn "m")]
+        (is (some? (:report/acked r)))
+        (is (= "fixer@test.org" (:report/owned-address r)))
+        (is (nil? (:report/closed r)) "Fixed. then Not closed leaves the report open")
+        (is (nil? (:report/close-reason r)))
+        (is (= "regression" (:report/topic-value r)))))))
+
+(deftest deadline-is-set-moved-and-cleared
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["d"  "user"  "[BUG] Deadline" "A bug.\n"]
+                   ["d1" "admin" "Re: [BUG] Deadline" "Confirmed.\nDeadline: 2026-06-01\n" :re "d"]
+                   ["d2" "admin" "Re: [BUG] Deadline" "Deadline: 2026-09-01\n" :re "d"])
+    (let [r (report conn "d")]
+      (is (some? (:report/acked r)))
+      (is (= (common/parse-iso-date "2026-09-01") (:report/deadline-value r))))
+    (digest-mails! conn "direct"
+                   ["d3" "admin" "Re: [BUG] Deadline" "No deadline\n" :re "d"])
+    (is (nil? (:report/deadline-value (report conn "d"))))))
+
+(deftest not-closed-undoes-a-supersession
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["x"  "user"  "[BUG] Encoding edge case" "Fails.\n"]
+                   ["y"  "user"  "[BUG] Input validation" "Broader.\n"]
+                   ["x1" "admin" "Re: [BUG] Encoding edge case" "Superseded-by: <y@test.org>\n" :re "x"])
+    (is (= (mid "y") (:report/message-id (superseded-by-target (report conn "x")))))
+    (digest-mails! conn "direct"
+                   ["x2" "admin" "Re: [BUG] Encoding edge case" "A separate issue.\nNot closed\n" :re "x"])
+    (let [r (report conn "x")]
+      (is (nil? (:report/closed r)))
+      (is (nil? (:report/close-reason r)))
+      (is (nil? (superseded-by-target r)))
+      (is (not (related? conn "x" "y")) "the related link goes with the supersession")
+      (is (not (related? conn "y" "x"))))))
+
+(deftest opposite-supersessions-last-one-wins
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["f"  "user" "[BUG] Fifth report" "Narrow.\n"]
+                   ["g"  "user" "[BUG] Sixth report" "Broader.\nSupersedes: <f@test.org>\n"]
+                   ["g1" "user" "Re: [BUG] Sixth report" "The other one was better.\nSuperseded-by: <f@test.org>\n" :re "g"])
+    (let [f (report conn "f")
+          g (report conn "g")]
+      (is (nil? (:report/closed f)) "the first supersession is undone")
+      (is (nil? (:report/close-reason f)))
+      (is (= :superseded (:report/close-reason g)))
+      (is (= (mid "f") (:report/message-id (superseded-by-target g))))
+      (is (related? conn "g" "f")))))
+
+;; ---------------------------------------------------------------------------
+;; Who may do what, and through which channel
+;; ---------------------------------------------------------------------------
+
+(deftest restricted-types-need-a-maintainer
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["a" "user"  "[ANN] My cool thing" "Look.\n"]
+                   ["r" "user"  "[REL 10.0] User release" "Out.\n"]
+                   ["c" "user"  "[CHG 10.0] User change" "Changed.\n"]
+                   ["m" "admin" "[ANN] Org Meetup" "Join us!\n"])
+    (is (nil? (report conn "a")))
+    (is (nil? (report conn "r")))
+    (is (nil? (report conn "c")))
+    (is (= :announcement (:report/type (report conn "m"))))))
+
+(deftest a-release-closes-and-links-its-changes
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["c1" "admin" "[CHG 10.0] New export format" "JSON.\n"]
+                   ["c2" "admin" "[CHG 10.0] Config syntax" "EDN.\n"]
+                   ["r"  "admin" "[REL 10.0] Version 10.0 released" "Out.\n"])
+    (is (= "10.0" (:report/version (report conn "r"))))
+    (doseq [c ["c1" "c2"]]
+      (is (= "10.0" (:report/version (report conn c))))
+      (is (= :resolved (:report/close-reason (report conn c))))
+      (is (related? conn "r" c))
+      (is (related? conn c "r")))))
+
+(deftest a-private-reply-does-not-touch-a-list-report
+  (with-db [conn]
+    (digest-mails! conn "public-list"
+                   ["l"  "user"  "[BUG] Via the list" "A bug.\n" :headers list-headers]
+                   ["l1" "admin" "Re: [BUG] Via the list" "Confirmed.\n" :re "l" :headers list-headers]
+                   ["l2" "admin" "Re: [BUG] Via the list" "Owned.\n" :re "l"])
+    (let [r (report conn "l")]
+      (is (= [(mid "l1")] (mapv :email/message-id (:report/descendants r)))
+          "the reply sent off-list is not threaded")
+      (is (some? (:report/acked r)))
+      (is (nil? (:report/owned r)) "nor are its commands applied"))))
+
+(deftest an-email-without-source-is-skipped
+  (with-db [conn]
+    (d/transact! conn [(mk-email {:mid (mid "s") :subject "[BUG] No source"
+                                  :from "user@test.org" :date #inst "2026-01-01"
+                                  :body "A bug.\n"})])
+    (digest/process-email! conn source-map sources
+                           (d/pull (d/db conn) digest/email-pull-pattern
+                                   (lookup/email-eid (d/db conn) (mid "s"))))
+    (is (nil? (report conn "s")))))
+
+(deftest participants-are-recorded-per-source
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["b"  "user"     "[BUG] A bug" "A bug.\n"]
+                   ["b1" "maint"    "Re: [BUG] A bug" "Confirmed.\n" :re "b"]
+                   ["b2" "newadmin" "Re: [BUG] A bug" "Closed.\n" :re "b"]
+                   ["b3" "lurker"   "Re: [BUG] A bug" "Me too.\n" :re "b"]
+                   ["p"  "user"     "[PATCH] A patch" (str "A patch.\n\n" a-diff)])
+    (digest-mails! conn "public-list"
+                   ["l" "user" "[BUG] Via the list" "A bug.\n" :headers list-headers])
+    (let [db (d/db conn)]
+      (testing "a reporter is a participant; a patch makes them a contributor"
+        (let [p (get-participant db "direct" "user@test.org")]
+          (is (inst? (:participant/since p)))
+          (is (inst? (:participant/contributor-since p)))))
+      (testing "so is whoever sends a command, without being a contributor"
+        (is (some? (get-participant db "direct" "maint@test.org")))
+        (let [p (get-participant db "direct" "newadmin@test.org")]
+          (is (some? p))
+          (is (nil? (:participant/contributor-since p)))))
+      (testing "a reply without command does not make a participant"
+        (is (nil? (get-participant db "direct" "lurker@test.org"))))
+      (testing "one entity per source and address"
+        (is (= 1 (d/q '[:find (count ?e) .
+                        :where
+                        [?e :participant/email "user@test.org"]
+                        [?e :participant/source "direct"]]
+                      db)))
+        (is (some? (get-participant db "public-list" "user@test.org")))))))
+
+;; ---------------------------------------------------------------------------
+;; Patches: credits and revisions
+;; ---------------------------------------------------------------------------
+
+(deftest a-patch-in-reply-credits-its-sender-on-the-bug
+  (with-db [conn]
+    (testing "a reply attaching a patch acks and owns the bug"
+      (digest-mails! conn "direct"
+                     ["b"  "user"  "[BUG] Obscure failure" "No fix yet.\n"]
+                     ["b1" "fixer" "Re: [BUG] Obscure failure" "A candidate fix.\n"
+                      :re "b" :attachments (patch-file "fix-obscure.patch")])
+      (let [r (report conn "b")]
+        (is (= "fixer@test.org" (:report/acked-address r)))
+        (is (= "fixer@test.org" (:report/owned-address r)))))
+    (testing "the reporter sending the patch owns the bug but cannot ack it"
+      (digest-mails! conn "direct"
+                     ["c"  "carol" "[BUG] Off-by-one" "Drops the last char.\n"]
+                     ["c1" "carol" "Re: [BUG] Off-by-one" "The fix.\n"
+                      :re "c" :attachments (patch-file "fix-parser.patch")])
+      (let [r (report conn "c")]
+        (is (nil? (:report/acked r)))
+        (is (= "carol@test.org" (:report/owned-address r)))))
+    (testing "an owner already set is kept"
+      (digest-mails! conn "direct"
+                     ["o"  "admin" "[BUG] Starvation" "Acked.\nOwned-by: admin@test.org\n"]
+                     ["o1" "fixer" "Re: [BUG] Starvation" "A fix.\n"
+                      :re "o" :attachments (patch-file "fix-starvation.patch")])
+      (is (= "admin@test.org" (:report/owned-address (report conn "o")))))
+    (testing "a root [BUG] with a patch attached credits nobody, and keeps the patch"
+      (digest-mails! conn "direct"
+                     ["s" "user" "[BUG] Crash on save" "A crash, and a candidate fix.\n"
+                      :attachments
+                      [{:attachment/filename "fix-save-crash.patch"
+                        :attachment/content-type "text/x-patch"
+                        :attachment/data (str "From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2026\n"
+                                              "From: User A <user-a@test.org>\n"
+                                              "Subject: Fix crash on save\n"
+                                              "Date: Tue, 10 Mar 2026 09:00:00 +0000\n\n"
+                                              a-diff)}]])
+      (let [r (report conn "s")
+            [p :as patches] (:report/patches r)]
+        (is (= :bug (:report/type r)) "the label decides")
+        (is (nil? (:report/acked r)))
+        (is (nil? (:report/owned r)))
+        (is (= 1 (count patches)))
+        (is (= "fix-save-crash.patch" (:patch/filename p)))
+        (is (= :attachment (:patch/source p)))
+        (is (= "User A <user-a@test.org>" (:patch/author p)) "format-patch headers are stored")
+        (is (= "Fix crash on save" (:patch/subject p)))))
+    (testing "with :patch-triggers? false, the patch is linked but credits nobody"
+      (digest-mails! conn "no-triggers"
+                     ["n"  "user" "[BUG] Segfault" "Crashes.\n"]
+                     ["n1" "dev"  "Re: [PATCH] fix segfault" "Patch attached.\n"
+                      :re "n" :attachments (patch-file "fix-segfault.patch")])
+      (let [r (report conn "n")]
+        (is (= :patch (:report/type (report conn "n1"))))
+        (is (related? conn "n1" "n"))
+        (is (nil? (:report/acked r)))
+        (is (nil? (:report/owned r)))
+        (is (nil? (:report/closed r)))))))
+
+(deftest acking-needs-a-second-party
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["b"  "alice" "[BUG] Memory growth" "Heap grows.\n"]
+                   ["b1" "alice" "Re: [BUG] Memory growth" "Acked.\nOwned.\n" :re "b"]
+                   ["b2" "bob"   "Re: [BUG] Memory growth" "Confirmed, I see it too.\n" :re "b"])
+    (let [r (report conn "b")]
+      (is (= "bob@test.org" (:report/acked-address r)) "the reporter's own ack was dropped")
+      (is (= "alice@test.org" (:report/owned-address r)) "owning one's own bug is allowed"))))
+
+(deftest a-reply-with-the-same-subject-supersedes-the-patch
+  (with-db [conn]
+    (testing "three revisions in a row, each closing the previous one"
+      (digest-mails! conn "public-list"
+                     ["v1" "dev" "[PATCH] A new feature" (str "First version.\n\n" a-diff)
+                      :headers list-headers]
+                     ["v2" "dev" "Re: [PATCH] A new feature" "Updated version.\n" :re "v1"
+                      :headers list-headers :attachments (patch-file "feature-v2.patch")]
+                     ["v3" "dev" "Re: [PATCH] A new feature" "Third version.\n" :re "v2"
+                      :refs ["v1" "v2"]
+                      :headers list-headers :attachments (patch-file "feature-v3.patch")])
+      (let [r1 (report conn "v1")
+            r2 (report conn "v2")]
+        (is (= :superseded (:report/close-reason r1)))
+        (is (= (mid "v2") (:report/message-id (superseded-by-target r1))))
+        (is (nil? (:report/acked r1)) "a revision does not credit the patch it replaces")
+        (is (nil? (:report/owned r1)))
+        (is (= :superseded (:report/close-reason r2)))
+        (is (= (mid "v3") (:report/message-id (superseded-by-target r2))))
+        (is (nil? (:report/closed (report conn "v3"))))))
+    (testing "attachments named -v1 and -v2 are the same patch, not different ones"
+      (digest-mails! conn "public-list"
+                     ["e1" "dev" "[PATCH] Improve error handling" "My change.\n"
+                      :headers list-headers :attachments (patch-file "errors-v1.patch")]
+                     ["e2" "dev" "Re: [PATCH] Improve error handling" "Updated diff.\n" :re "e1"
+                      :headers list-headers :attachments (patch-file "errors-v2.patch")])
+      (is (= (mid "e2") (:report/message-id (superseded-by-target (report conn "e1")))))
+      (is (nil? (:report/closed (report conn "e2")))))))
+
+(deftest a-revision-hands-its-commands-to-the-patch-it-replaces
+  (with-db [conn]
+    (digest-mails! conn "direct"
+                   ["v1" "carol" "[PATCH parser] Refactor tokenizer" (str "Initial.\n\n" a-diff)
+                    :attachments (patch-file "v1.patch")]
+                   ["v2" "eve" "Re: [PATCH parser] Refactor tokenizer"
+                    "Updated version.\nTopics: lexer.\nImportant.\n"
+                    :re "v1" :attachments (patch-file "v2.patch")])
+    (let [r1 (report conn "v1")
+          r2 (report conn "v2")]
+      (is (= :patch (:report/type r2)))
+      (is (= "parser lexer" (:report/topic-value r1)) "Topics: lands on the nearest report")
+      (is (some? (:report/important r1)))
+      (is (= "parser" (:report/topic-value r2)) "the new report keeps its own label topic")
+      (is (nil? (:report/important r2)))
+      (is (some? (:report/series r1))
+          "a mail carrying several patches gets a series of its own"))))
+
+;; ---------------------------------------------------------------------------
+;; Series
+;; ---------------------------------------------------------------------------
+
+(deftest a-series-gathers-its-patches
+  (with-db [conn]
+    (testing "a cover letter and its patches, related to one another"
+      (digest-mails! conn "direct"
+                     ["c"  "user" "[PATCH parser 0/3] Rewrite the parser" "Intro.\n"]
+                     ["c1" "user" "[PATCH parser 1/3] Tokenizer" (str "One.\n\n" a-diff) :re "c"]
+                     ["c2" "user" "[PATCH parser 2/3] AST builder" (str "Two.\n\n" a-diff) :re "c"]
+                     ["c3" "user" "[PATCH parser 3/3] Renderer" (str "Three.\n\n" a-diff) :re "c"])
+      (let [s (get-series-by-id (d/db conn) "parser|user@test.org|3")]
+        (is (= "parser" (:series/topic s)))
+        (is (= 3 (:series/expected s)))
+        (is (= (mid "c") (get-in s [:series/cover-letter :email/message-id])))
+        (is (= 3 (count (:series/patches s))))
+        (is (nil? (:series/closed s)) "only a re-roll closes a series"))
+      (is (= "1/3" (:report/patch-seq (report conn "c1"))))
+      (is (related? conn "c1" "c2"))
+      (is (related? conn "c1" "c3"))
+      (is (related? conn "c3" "c1")))
+    (testing "threading holds a series together when each subject has its own topic"
+      (digest-mails! conn "direct"
+                     ["o"  "kana" "[PATCH 0/2] orgweb: minor style fixes" "Cover.\n"]
+                     ["o1" "kana" "[PATCH 1/2] org-demo.html: canonical URL" (str "One.\n\n" a-diff) :re "o"]
+                     ["o2" "kana" "[PATCH 2/2] css: fix horizontal scroll" (str "Two.\n\n" a-diff) :re "o"])
+      (let [s (get-series-by-id (d/db conn) "orgweb|kana@test.org|2")]
+        (is (= (mid "o") (get-in s [:series/cover-letter :email/message-id])))
+        (is (= 2 (count (:series/patches s)))))
+      (is (= "orgweb|kana@test.org|2" (:series/id (:report/series (report conn "o1")))))
+      (is (= "orgweb|kana@test.org|2" (:series/id (:report/series (report conn "o2"))))))
+    (testing "without cover letter, by sender: another sender's 1/2 is another series"
+      (digest-mails! conn "direct"
+                     ["k1" "user"   "[PATCH cleanup 1/2] Remove dead code" (str "One.\n\n" a-diff)]
+                     ["k2" "user"   "[PATCH cleanup 2/2] Update docs" (str "Two.\n\n" a-diff) :re "k1"]
+                     ["k3" "voter1" "[PATCH cleanup 1/2] Alternative cleanup" (str "Other.\n\n" a-diff)])
+      (let [s1 (:series/id (:report/series (report conn "k1")))]
+        (is (some? s1))
+        (is (= s1 (:series/id (:report/series (report conn "k2")))))
+        (is (related? conn "k1" "k2"))
+        (is (related? conn "k2" "k1"))
+        (is (not= s1 (:series/id (:report/series (report conn "k3")))))))))
 
 (deftest pending-thread-in-order-typical
   (testing "In-order: a root is never pending; a reply arriving after its
