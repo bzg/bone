@@ -1,11 +1,11 @@
 {:paths ["src" "resources" "classes"]
 
  :deps
- {org.clojure/clojure     {:mvn/version "1.12.6"}
-  org.clojars.bzg/mailseq {:mvn/version "0.1.0"}
-  datalevin/datalevin     {:mvn/version "1.2.8"}
+ {org.clojure/clojure     {:mvn/version "1.12.8"}
+  org.clojars.bzg/mailseq {:mvn/version "0.1.1"}
+  datalevin/datalevin     {:mvn/version "1.2.11"}
   org.clojure/data.json   {:mvn/version "2.5.2"}
-  org.jsoup/jsoup         {:mvn/version "1.23.2"}
+  org.jsoup/jsoup         {:mvn/version "1.24.1"}
   com.taoensso/timbre     {:mvn/version "6.8.0"}
   com.draines/postal      {:mvn/version "2.0.5"}}
 
@@ -28,7 +28,7 @@
                  "--enable-native-access=ALL-UNNAMED"]}
 
   :uberdeps
-  {:extra-deps    {uberdeps/uberdeps {:mvn/version "1.4.0"}}
+  {:extra-deps    {uberdeps/uberdeps {:mvn/version "1.5.0"}}
    :replace-paths []
    :main-opts     ["-m" "uberdeps.uberjar"]
    :jvm-opts      ["--add-opens=java.base/java.nio=ALL-UNNAMED"
