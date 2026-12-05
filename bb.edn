@@ -1,4 +1,6 @@
 {:paths ["src" "scripts" "resources"]
+ ;; bone.ics reads and writes iCalendar with it; the same version as in deps.edn.
+ :deps  {dk.simongray/ical-clj {:mvn/version "0.2.0"}}
  :tasks
  {;; The JVM side handles ingest, digest and expire:
  ;;   clojure -M:run                (single pass)

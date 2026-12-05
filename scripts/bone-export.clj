@@ -1185,7 +1185,7 @@
       (log/info "Wrote" total "ICS event file(s)"))))
 
 (defn- report-vcal-blocks
-  "Extract {:vevents [...] :vtimezones [...]} (CRLF-normalized) from a
+  "Extract {:vevents [...] :vtimezones [...]} (parsed components) from a
   report's ICS sources: every .ics attachment plus the inline body.  The
   inline body is read through `email-body-text` so detection and
   extraction agree on what counts as body content."
