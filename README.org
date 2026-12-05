@@ -22,7 +22,7 @@ BONE reports can be read with other tools:
 The =gnus-gnaw=, =notmuch-gnaw= and =mu4e-gnaw= front-ends are
 unmaintained proofs of concept.
 
-* BONE manual
+** BONE manual
 
 For more extensive documentation, read the [[docs/bone-manual.org][BONE manual]].
 
@@ -31,7 +31,7 @@ For the codebase, architecture and development setup, see
 
 [[bone-capture.jpg]]
 
-* Quick start
+** Quick start
 
 #+begin_src sh
 # 1. Copy and edit the config (minimal: one mailbox, one source)
@@ -57,7 +57,7 @@ bb notify --dry-run         # preview without sending
 bb notify
 #+end_src
 
-* Configuration
+** Configuration
 
 BONE reads =./config.edn= (override with =-c <path>= or =BONE_CONFIG=).
 Its two required sections are =:mailboxes= (where the mail comes from:
@@ -71,24 +71,24 @@ matched by =List-Id=, alias or delivery address).
   setup.
 - Its [[docs/bone-manual.org#cli-reference][CLI reference]] lists every =bb= task and flag.
 
-* Contributing
+** Contributing
 
 See [[CONTRIBUTING.md][CONTRIBUTING.md]] for reporting bugs, sending patches, and working
 on the codebase.
 
 You can also [[mailto:bzg@bzg.fr][send me an email]] and support my work on [[https://liberapay.com/bzg/][liberapay]].
 
-* Intentional Versioning
+** Intentional Versioning
 
 This project uses [[https://intver.org][Intentional Versioning]]; [[CONTRIBUTING.md][CONTRIBUTING.md]] lists its
 three audiences.
 
-* Support the Clojure(script) ecosystem
+** Support the Clojure(script) ecosystem
 
 If you like Clojure(script), consider supporting maintainers by
 donating to [[https://clojuriststogether.org][clojuriststogether.org]].
 
-* License
+** License
 
 Copyright (c) 2026 Bastien Guerry
 
