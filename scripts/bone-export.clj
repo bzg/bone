@@ -1478,8 +1478,7 @@
     ;; The HTML shells come last: they link to the data files that exist.
     (let [db  (ctx-db)
           cfg (get source-map source-name)]
-      (write-stats-json! (str reports-dir "/stats.json") db source-name
-                         (count (periods/current-maintainers cfg)) all-reports)
+      (write-stats-json! (str reports-dir "/stats.json") db source-name all-reports)
       (write-docs! (str base-dir "/docs.html") base-dir db (ctx-config) source-name cfg)
       (write-index! (str base-dir "/index.html") reports-dir
                     (assoc (source-metadata source-name source-map) :source source-name)

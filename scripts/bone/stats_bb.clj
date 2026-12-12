@@ -11,7 +11,8 @@
             [clojure.java.io :as io]
             [hiccup2.core :as h]
             [taoensso.timbre :as log]
-            [bone.export :refer [votes-by-report vote-counts load-mailmap]]
+            [bone.common :as common]
+            [bone.export :refer [report-descendant-count load-mailmap]]
             [bone.common-bb :refer [dq]]
             [bone.html-bb :refer [page-title
                                      bone-footer wrap-js spit-html theme-toggle-js
@@ -28,91 +29,24 @@
 ;; Time helpers
 ;; ---------------------------------------------------------------------------
 
-(defn now-ms [] (System/currentTimeMillis))
-(def one-year-ms (* 365 24 60 60 1000))
+(def ^:private day-ms (* 24 60 60 1000))
+(def ^:private year-days 365)
 
-(defn within-last-year? [inst]
-  (when inst (> (.getTime inst) (- (now-ms) one-year-ms))))
+(defn- days-ago ^java.util.Date [^java.util.Date now days]
+  (java.util.Date. (- (.getTime now) (* days day-ms))))
+
+(defn- within-last-year? [^java.util.Date inst ^java.util.Date now]
+  (when inst (.after inst (days-ago now year-days))))
 
 ;; Fractional days, for statistical averaging (bone.common/days-between
 ;; returns whole days).
 (defn- days-between-frac [a b]
   (when (and a b)
     (/ (Math/abs (- (.getTime b) (.getTime a)))
-       (* 24.0 60 60 1000))))
+       (double day-ms))))
 
 (defn round2 [x]
   (when x (/ (Math/round (* x 100.0)) 100.0)))
-
-;; ---------------------------------------------------------------------------
-;; Queries
-;; ---------------------------------------------------------------------------
-
-(defn emails-last-year
-  "Count emails of `source-name` sent in the last year (stats.json is
-  per-source; a global count would skew the report/email ratio)."
-  [db source-name]
-  (let [threshold (java.util.Date. (- (System/currentTimeMillis) one-year-ms))]
-    (-> (dq '[:find (count ?e)
-               :in $ ?threshold ?src
-               :where
-               [?e :email/source ?src]
-               [?e :email/message-id _]
-               [?e :email/date-sent ?date]
-               [(>= ?date ?threshold)]]
-             db threshold source-name)
-        ffirst (or 0))))
-
-(defn all-participants
-  "Fetch [email source since] tuples for every participant, all sources."
-  [db]
-  (dq '[:find ?email ?source ?since
-         :where
-         [?e :participant/email ?email]
-         [?e :participant/source ?source]
-         [?e :participant/since ?since]]
-       db))
-
-(defn all-contributors
-  "Fetch [email source contributor-since] tuples for the participants
-  who have submitted code, all sources."
-  [db]
-  (dq '[:find ?email ?source ?since
-         :where
-         [?e :participant/email ?email]
-         [?e :participant/source ?source]
-         [?e :participant/contributor-since ?since]]
-       db))
-
-;; ---------------------------------------------------------------------------
-;; Stat helpers
-;; ---------------------------------------------------------------------------
-
-(defn report-date   [r] (get-in r [:report/email :email/date-sent]))
-(defn report-author [r] (get-in r [:report/email :email/author-address]))
-
-(defn open->close-days [r]
-  (days-between-frac (report-date r)
-                     (get-in r [:report/closed :email/date-sent])))
-
-(defn median [sorted-nums]
-  (let [n (count sorted-nums)]
-    (when (pos? n)
-      (if (odd? n)
-        (nth sorted-nums (quot n 2))
-        (/ (+ (nth sorted-nums (quot n 2))
-              (nth sorted-nums (dec (quot n 2))))
-           2.0)))))
-
-;; ---------------------------------------------------------------------------
-;; Stat computations
-;; ---------------------------------------------------------------------------
-
-(defn reports-per-type [reports]
-  (->> reports
-       (filter #(within-last-year? (report-date %)))
-       (group-by #(some-> (:report/type %) name))
-       (into {} (map (fn [[t rs]] [t (count rs)])))))
 
 (def ^:private ym-formatter
   ;; DateTimeFormatter is immutable and thread-safe, so it can be shared.
@@ -121,273 +55,268 @@
       (.withZone java.time.ZoneOffset/UTC)))
 
 (defn- date->ym
-  "Extract 'yyyy-MM' from a java.util.Date using a locale-independent formatter.
-  Returns nil on failure."
+  "\"yyyy-MM\" (UTC) of a java.util.Date, nil for nil."
   [date]
-  (when date
-    (try (.format ym-formatter (.toInstant ^java.util.Date date))
-         (catch Exception _ nil))))
+  (when date (.format ym-formatter (.toInstant ^java.util.Date date))))
 
-(defn- current-ym
-  "Return [year month] for right now, locale-independent."
-  []
-  (let [s (.format ym-formatter (.toInstant (java.util.Date.)))
-        [year month] (str/split s #"-")]
-    [(parse-long year) (parse-long month)]))
+(defn last-12-months
+  "The 12 \"yyyy-MM\" strings ending with the month of `now`."
+  [now]
+  (let [[cy cm] (map parse-long (str/split (date->ym now) #"-"))]
+    (vec (for [i (range 11 -1 -1)]
+           (let [total (+ (* cy 12) (dec cm) (- i))]
+             (format "%04d-%02d" (quot total 12) (inc (mod total 12))))))))
 
-(def ^:private last-12-months*
-  ;; Memoize: the script runs once per invocation, so freezing the
-  ;; window at first deref is fine and avoids recomputing 4+ times.
-  (delay
-   (let [[cy cm] (current-ym)]
-     (vec (for [i (range 11 -1 -1)]
-            (let [total (+ (* cy 12) (dec cm) (- i))]
-              (format "%04d-%02d" (quot total 12) (inc (mod total 12)))))))))
+;; ---------------------------------------------------------------------------
+;; Queries
+;; ---------------------------------------------------------------------------
 
-(defn- last-12-months
-  "Return a vector of 12 \"yyyy-MM\" strings ending with the current month."
-  []
-  @last-12-months*)
+(defn author-dates
+  "[author-address date-sent] of the emails of `source-name` sent since
+  `since`: who posted when, reports or not."
+  [db source-name since]
+  (dq '[:find ?addr ?date
+        :in $ ?since ?src
+        :where
+        [?e :email/source ?src]
+        [?e :email/author-address ?addr]
+        [?e :email/date-sent ?date]
+        [(>= ?date ?since)]]
+      db since source-name))
 
-(defn- cumulative-by-month
-  "Given a {\"yyyy-MM\" count} frequency map and a base count (entries before
-  the 12-month window), return [[month cumulative] ...] over the last 12 months."
-  [by-ym base-count]
-  (let [months      (last-12-months)
-        first-month (first months)
-        base        (+ base-count
-                       (->> by-ym
-                            (filter (fn [[ym _]] (neg? (compare ym first-month))))
-                            (map val)
-                            (reduce + 0)))
-        cumulative  (rest (reductions + base (map #(get by-ym % 0) months)))]
-    (mapv vector months cumulative)))
+;; ---------------------------------------------------------------------------
+;; Stat helpers
+;; ---------------------------------------------------------------------------
 
-(defn reports-by-month [reports]
-  (let [counts (->> reports
-                    (keep (fn [r] (date->ym (report-date r))))
-                    frequencies)
-        months (last-12-months)]
-    (mapv (fn [m] [m (get counts m 0)]) months)))
+(defn- report-date   [r] (get-in r [:report/email :email/date-sent]))
+(defn- report-author [r] (get-in r [:report/email :email/author-address]))
+(defn- closed-date   [r] (get-in r [:report/closed :email/date-sent]))
+(defn- type-name     [r] (some-> (:report/type r) name))
 
-(defn cumulative-since
-  "Cumulative head count per month over the last 12 months, from the
-  dates (java.util.Date) at which people joined.  `base` counts the
-  people with no known date -- they are present in every month."
-  [dates base]
-  (cumulative-by-month (frequencies (keep date->ym dates)) base))
+(def ^:private type-order
+  (mapv (comp name :type) common/report-type-spec))
 
-(defn email-vs-reports-ratio [reports emails-last-year-count]
-  (let [n (count (filter #(within-last-year? (report-date %)) reports))]
-    {:reports-last-year n
-     :emails-last-year  emails-last-year-count
-     :ratio             (when (pos? emails-last-year-count)
-                          (round2 (/ n (double emails-last-year-count))))}))
+(def ^:private notice-types
+  "Types that inform rather than ask: a notice nobody replied to is
+  not waiting for an answer."
+  #{:announcement :release :change})
 
-(defn time-to-close-stats [reports]
-  (let [durations (->> reports
-                       (filter #(and (:report/closed %) (report-date %)))
-                       (map open->close-days)
-                       (remove nil?)
-                       sort vec)]
-    (when (seq durations)
-      {:count          (count durations)
-       :min-days       (round2 (first durations))
-       :max-days       (round2 (last durations))
-       :avg-days       (round2 (/ (reduce + durations) (count durations)))
-       :median-days    (round2 (median durations))
-       :buckets        {:same-day       (count (filter #(<  % 1)    durations))
-                        :within-week    (count (filter #(and (>= % 1)  (< % 7))   durations))
-                        :within-month   (count (filter #(and (>= % 7)  (< % 30))  durations))
-                        :within-quarter (count (filter #(and (>= % 30) (<= % 90)) durations))
-                        :longer         (count (filter #(>  % 90)    durations))}})))
+(defn median [nums]
+  (let [sorted (vec (sort nums))
+        n      (count sorted)]
+    (when (pos? n)
+      (if (odd? n)
+        (nth sorted (quot n 2))
+        (/ (+ (nth sorted (quot n 2))
+              (nth sorted (dec (quot n 2))))
+           2.0)))))
 
-(defn top-openers
-  "Top N openers in the last 12 months.
-  Addresses are normalized to lower-case to collapse case-only variants
-  (e.g. `Morgan.J.Smith@...` vs `morgan.j.smith@...`).  When `mailmap`
-  (`{email-lc => canonical-name}`) maps the address, the canonical name
-  is used both as the group key and as the displayed `:name`, so a
-  single contributor posting from multiple addresses appears once."
-  [reports n mailmap]
-  (->> reports
-       (filter #(within-last-year? (report-date %)))
-       (map (fn [r]
-              (let [addr-lc (some-> (report-author r) str/lower-case)
-                    canon   (get mailmap addr-lc)]
-                {:lc-addr addr-lc
-                 :canon   canon
-                 :name    (get-in r [:report/email :email/author-name])})))
-       (group-by (fn [{:keys [canon lc-addr]}] (or canon lc-addr)))
-       (map (fn [[_ rs]]
-              {:address (:lc-addr (first rs))
-               :name    (or (:canon (first rs))
-                            (some #(when (seq (:name %)) (:name %)) rs))
-               :count   (count rs)}))
-       (sort-by :count >) (take n)))
+(defn- person-key
+  "Identity of the person behind `addr`: the mailmap's canonical name
+  when it knows the address, else the lower-cased address."
+  [mailmap addr]
+  (when addr
+    (let [lc (str/lower-case addr)]
+      (get mailmap lc lc))))
+
+;; ---------------------------------------------------------------------------
+;; Stat computations
+;; ---------------------------------------------------------------------------
 
 (defn open-closed-ratio [reports]
-  (let [open     (count (remove :report/closed reports))
-        closed   (count (filter :report/closed reports))]
+  (let [closed (count (filter :report/closed reports))
+        open   (- (count reports) closed)]
     {:open open :closed closed
-     :ratio (when (pos? (+ open closed))
-              (round2 (/ open (double (+ open closed)))))}))
+     :ratio (when (seq reports)
+              (round2 (/ open (double (count reports)))))}))
 
-(defn closed-cancel-breakdown
-  "Among closed reports, count canceled, expired, and resolved per type."
+(defn unanswered
+  "Count the open reports nobody replied to, notices aside."
   [reports]
-  (let [closed (filter :report/closed reports)]
-    (->> closed
-         (group-by #(some-> (:report/type %) name))
-         (into {}
-               (map (fn [[t rs]]
-                      (let [canceled (count (filter #(= :canceled (:report/close-reason %)) rs))
-                            expired  (count (filter #(= :expired (:report/close-reason %)) rs))
-                            resolved (- (count rs) canceled expired)]
-                        [t {:canceled canceled :expired expired :resolved resolved}])))))))
+  (count (filter #(and (not (:report/closed %))
+                       (not (notice-types (:report/type %)))
+                       (zero? (report-descendant-count %)))
+                 reports)))
 
-(defn vote-leaders [reports all-votes n]
-  (->> reports
-       (keep (fn [r]
-               (when-let [votes (seq (get all-votes (:db/id r)))]
-                 (let [{:keys [up down null]} (vote-counts votes)]
-                   (when (pos? (+ up down null))
-                     {:message-id (:report/message-id r)
-                      :topic      (get-in r [:report/email :email/subject])
-                      :votes-up   up
-                      :votes-down down
-                      :votes-null null
-                      :score      (- up down)})))))
-       (sort-by :score >) (take n)))
+(def age-buckets
+  "Ordered [label upper-bound-in-days] pairs; nil means no bound."
+  [["<1 month" 30] ["1-3 months" 90] ["3-12 months" year-days] [">1 year" nil]])
 
-(defn compute-stats
-  "`maintainers` is the count of the source's current maintainers:
-  they come from the config, undated, hence a flat line in the chart."
-  [reports db source-name maintainers]
-  (let [last-year    (filter #(within-last-year? (report-date %)) reports)
-        this-source? #(= source-name (second %))
-        contributors (filter this-source? (all-contributors db))
-        participants (filter this-source? (all-participants db))
-        all-votes    (votes-by-report
-                      (dq '[:find ?r ?val ?voter ?emid
-                             :where
-                             [?v :vote/report ?r]
-                             [?v :vote/value  ?val]
-                             [?v :vote/voter  ?voter]
-                             [?v :vote/email  ?e]
-                             [?e :email/message-id ?emid]]
-                           db))]
-    {:generated-at          (str (java.util.Date.))
-     :reports-per-type      (reports-per-type reports)
-     :reports-by-month      (reports-by-month reports)
-     :time-to-close         (time-to-close-stats reports)
-     :open-closed-ratio     (open-closed-ratio reports)
-     :open-last-year        (count (remove :report/closed last-year))
-     :total-last-year       (count last-year)
-     :top-openers           (top-openers reports 10 (load-mailmap))
-     :vote-leaders          (vote-leaders reports all-votes 10)
-     :closed-cancel         (closed-cancel-breakdown reports)
-     :email-ratio           (email-vs-reports-ratio
-                             reports (emails-last-year db source-name))
-     :contributors-by-month (cumulative-since (map #(nth % 2) contributors) 0)
-     :total-contributors    (count contributors)
-     :participants-by-month (cumulative-since (map #(nth % 2) participants) 0)
-     :total-participants    (count participants)
-     :total-maintainers     maintainers
-     :maintainers-by-month  (cumulative-since [] maintainers)}))
+(defn- age-bucket [days]
+  (some (fn [[label limit]] (when (or (nil? limit) (< days limit)) label))
+        age-buckets))
+
+(defn backlog-age
+  "Age of the open reports, as {type {bucket-label count}}."
+  [reports now]
+  (let [aged (for [r reports
+                   :when (and (not (:report/closed r)) (report-date r))]
+               [(type-name r) (age-bucket (days-between-frac (report-date r) now))])]
+    (update-vals (group-by first aged) #(frequencies (map second %)))))
+
+(defn time-to-resolve
+  "Days from opening to closing for the resolved reports opened in the
+  last 12 months.  The window is on the opening date: on the closing
+  date, one cleanup of old reports would swamp the median.  Superseded,
+  canceled and expired reports are left out: nobody solved them."
+  [reports now]
+  (let [resolved (for [r reports
+                       :when (and (= :resolved (:report/close-reason r))
+                                  (closed-date r)
+                                  (within-last-year? (report-date r) now))]
+                   [(type-name r) (days-between-frac (report-date r) (closed-date r))])
+        med      #(round2 (median (map second %)))]
+    (when (seq resolved)
+      {:count       (count resolved)
+       :median-days (med resolved)
+       :by-type     (update-vals (group-by first resolved) med)})))
+
+(defn monthly-flows
+  "Reports opened and closed per month and type over the last 12
+  months, as {:month :type :opened :closed} maps (empty rows left out)."
+  [reports now]
+  (let [months (last-12-months now)
+        tally  (fn [date-fn]
+                 (frequencies
+                  (for [r reports
+                        :let [m (date->ym (date-fn r))]
+                        :when (some #{m} months)]
+                    [m (type-name r)])))
+        opened (tally report-date)
+        closed (tally closed-date)]
+    (vec (for [m months, t type-order
+               :let [o (get opened [m t] 0)
+                     c (get closed [m t] 0)]
+               :when (pos? (+ o c))]
+           {:month m :type t :opened o :closed c}))))
+
+(defn close-reasons
+  "{type {reason count}} over the closed reports."
+  [reports]
+  (update-vals (group-by type-name (filter :report/closed reports))
+               #(frequencies (keep (fn [r] (some-> (:report/close-reason r) name)) %))))
+
+(defn active-people
+  "Distinct people per month over the last 12 months: :posting any
+  email (`author-dates`, see the query), :reporting opening a report."
+  [reports author-dates mailmap now]
+  (let [per-month (fn [pairs]
+                    (update-vals (group-by first pairs)
+                                 #(count (distinct (keep second %)))))
+        posting   (per-month (for [[addr date] author-dates]
+                               [(date->ym date) (person-key mailmap addr)]))
+        reporting (per-month (for [r reports]
+                               [(date->ym (report-date r))
+                                (person-key mailmap (report-author r))]))]
+    (mapv (fn [m] {:month     m
+                   :posting   (get posting m 0)
+                   :reporting (get reporting m 0)})
+          (last-12-months now))))
+
+(defn compute-stats [reports db source-name]
+  (let [now (java.util.Date.)]
+    {:generated-at      (str now)
+     :open-closed-ratio (open-closed-ratio reports)
+     :unanswered        (unanswered reports)
+     :backlog-age       (backlog-age reports now)
+     :time-to-resolve   (time-to-resolve reports now)
+     :monthly-flows     (monthly-flows reports now)
+     :close-reasons     (close-reasons reports)
+     ;; A year and a month back covers the 12 calendar months.
+     :active-people     (active-people
+                         reports
+                         (author-dates db source-name (days-ago now (+ year-days 31)))
+                         (load-mailmap)
+                         now)}))
 
 ;; ---------------------------------------------------------------------------
 ;; HTML / Vega-Lite rendering
 ;; ---------------------------------------------------------------------------
 
-(defn vl [title mark data encoding & [extra]]
-  (merge {:$schema  "https://vega.github.io/schema/vega-lite/v5.json"
-          :title    title
-          :width    "container"
-          :mark     (merge {:type mark :tooltip true} (when (= mark "bar") {:cornerRadiusEnd 3}))
-          :data     {:values data}
-          :encoding encoding}
-         extra))
+(defn vl [title mark data encoding]
+  {:$schema  "https://vega.github.io/schema/vega-lite/v5.json"
+   :title    title
+   :width    "container"
+   :mark     mark
+   :data     {:values data}
+   :encoding encoding})
 
 (def stats-css (slurp "resources/bone-data.css"))
 
 ;; Individual chart specs
 
-(defn chart-by-month [by-month]
-  (vl "Reports per month (last 12 months)" "bar"
-      (vec (map (fn [[m c]] {"month" m "count" c}) by-month))
-      {:x {:field "month" :type "ordinal" :sort "ascending"
-           :axis  {:labelAngle -45}}
-       :y {:field "count" :type "quantitative" :title "Reports"}}))
+(def ^:private month-axis
+  {:field "month" :type "ordinal" :title nil :axis {:labelAngle -45}})
 
-(defn chart-per-type [per-type]
-  (vl "Report types (last 12 months)" "arc"
-      (map (fn [[t c]] {"type" t "count" c}) per-type)
-      {:theta {:field "count" :type "quantitative"}
-       :color {:field "type"  :type "nominal" :title "Type"}}
-      {:height 220}))
+(defn- by-type-order
+  "Sort the keys of a {type-name _} map as the report types are declared."
+  [m]
+  (filter (set (keys m)) type-order))
 
-(defn chart-ttc [ttc]
-  (let [order ["same-day" "≤1 week" "≤1 month" "≤3 months" ">3 months"]
-        {:keys [same-day within-week within-month within-quarter longer]} (:buckets ttc)
-        data  [{"b" "same-day"   "n" same-day}
-               {"b" "≤1 week"    "n" within-week}
-               {"b" "≤1 month"   "n" within-month}
-               {"b" "≤3 months"  "n" within-quarter}
-               {"b" ">3 months"  "n" longer}]]
-    (vl "Time to close" "bar" data
-        {:x {:field "b" :type "ordinal" :title nil :sort order}
-         :y {:field "n" :type "quantitative" :title "Reports"}})))
+(defn chart-flows
+  "Diverging stacked bars: opened above the baseline, closed below."
+  [flows months]
+  (let [data (for [{:keys [month type opened closed]} flows
+                   [flow n sign] [["Opened" opened 1] ["Closed" closed -1]]
+                   :when (pos? n)]
+               {"month" month "type" type "flow" flow "count" n "signed" (* sign n)
+                "rank" (.indexOf ^java.util.List type-order type)})]
+    (vl "Reports opened (up) and closed (down) per month" {:type "bar"} (vec data)
+        {:x       (assoc month-axis :scale {:domain months})
+         :y       {:field "signed" :type "quantitative" :title "Closed | Opened"
+                   :axis  {:labelExpr "abs(datum.value)"}}
+         :color   {:field "type" :type "nominal" :title "Type"
+                   :scale {:domain (vec (filter (set (map :type flows)) type-order))}}
+         :order   {:field "rank"}
+         :tooltip [{:field "month"} {:field "type"} {:field "flow"} {:field "count"}]})))
 
-(defn chart-openers [openers]
-  ;; Defense in depth: if upstream produced two rows with the same display label
-  ;; (e.g. a missing mailmap entry collides two addresses), sum their counts here
-  ;; so Vega-Lite never stacks them into one bar with two contradictory tooltips.
-  (let [data (->> openers
-                  (map (fn [{:keys [address name count]}]
-                         {"user" (or (when (seq name) name) address) "count" count}))
-                  (group-by #(get % "user"))
-                  (map (fn [[u rs]] {"user" u "count" (reduce + (map #(get % "count") rs))}))
-                  (sort-by #(get % "count") >))]
-    (vl "Top 10 openers (last 12 months)" "bar" data
-        {:y {:field "user"  :type "ordinal" :title nil
-             :sort {:field "count" :order "descending"}
-             :axis  {:labelLimit 180}}
-         :x {:field "count" :type "quantitative" :title "Reports opened"}})))
+(defn chart-backlog-age
+  "Stacked bars per type, one segment per age bucket, oldest on top."
+  [by-type]
+  (let [labels (mapv first age-buckets)
+        data   (for [t (by-type-order by-type)
+                     [rank label] (map-indexed vector labels)
+                     :let [n (get-in by-type [t label] 0)]
+                     :when (pos? n)]
+                 {"type" t "age" label "count" n "rank" rank})]
+    (vl "Age of open reports" {:type "bar"} (vec data)
+        {:x       {:field "type" :type "nominal" :title nil
+                   :sort  (vec (by-type-order by-type)) :axis {:labelAngle 0}}
+         :y       {:field "count" :type "quantitative" :title "Open reports"}
+         :color   {:field "age" :type "nominal" :title "Age"
+                   :scale {:domain labels}}
+         :order   {:field "rank"}
+         :tooltip [{:field "type"} {:field "age"} {:field "count"}]})))
 
-(defn chart-cancel-breakdown [cancel-data]
-  (let [data (mapcat (fn [[t {:keys [canceled expired resolved]}]]
-                       [{"type" t "reason" "Canceled" "count" canceled}
-                        {"type" t "reason" "Expired"  "count" expired}
-                        {"type" t "reason" "Resolved" "count" resolved}])
-                     cancel-data)]
-    (vl "Closed reports: canceled, expired & resolved" "bar" (vec data)
-        {:x       {:field "type"   :type "nominal"      :title "Type"}
-         :y       {:field "count"  :type "quantitative"  :title "Reports"}
-         :color   {:field "reason" :type "nominal"       :title "Close reason"}
-         :xOffset {:field "reason"}})))
+(defn chart-close-reasons
+  "Share of each close reason per type (types differ too much in
+  volume for raw counts to compare)."
+  [reasons]
+  (let [order ["resolved" "superseded" "canceled" "expired"]
+        data  (for [t (by-type-order reasons)
+                    [rank reason] (map-indexed vector order)
+                    :let [n (get-in reasons [t reason] 0)]
+                    :when (pos? n)]
+                {"type" t "reason" (str/capitalize reason) "count" n "rank" rank})]
+    (vl "How reports get closed" {:type "bar"} (vec data)
+        {:x       {:field "type" :type "nominal" :title nil
+                   :sort  (vec (by-type-order reasons)) :axis {:labelAngle 0}}
+         :y       {:field "count" :type "quantitative" :stack "normalize"
+                   :title "Share of closed reports" :axis {:format "%"}}
+         :color   {:field "reason" :type "nominal" :title "Close reason"
+                   :scale {:domain (mapv str/capitalize order)}}
+         :order   {:field "rank"}
+         :tooltip [{:field "type"} {:field "reason"} {:field "count"}]})))
 
-(defn chart-people
-  "Participants, contributors & maintainers line chart with separate lines and legend."
-  [participants-by-month contributors-by-month maintainers-by-month]
-  (let [partic-data  (mapv (fn [[m c]] {"month" m "count" c "role" "Participants"})
-                           participants-by-month)
-        contrib-data (mapv (fn [[m c]] {"month" m "count" c "role" "Contributors"})
-                           contributors-by-month)
-        maint-data   (mapv (fn [[m c]] {"month" m "count" c "role" "Maintainers"})
-                           maintainers-by-month)
-        data         (into [] cat [partic-data contrib-data maint-data])]
-    {:$schema  "https://vega.github.io/schema/vega-lite/v5.json"
-     :title    "Participants, contributors & maintainers (last 12 months)"
-     :width    "container"
-     :data     {:values data}
-     :mark     {:type "line" :point true :tooltip true}
-     :encoding {:x     {:field "month" :type "ordinal" :sort "ascending"
-                        :axis {:labelAngle -45}}
-                :y     {:field "count" :type "quantitative"
-                        :title "People"}
-                :color {:field "role" :type "nominal" :title "Role"
-                        :scale {:range ["#72b362" "#4c78a8" "#e45756"]}}}}))
+(defn chart-people [people]
+  (let [data (for [{:keys [month posting reporting]} people
+                   [role n] [["Posting" posting] ["Opening reports" reporting]]]
+               {"month" month "role" role "count" n})]
+    (vl "Active people per month" {:type "line" :point true :tooltip true} (vec data)
+        {:x     month-axis
+         :y     {:field "count" :type "quantitative" :title "People"}
+         :color {:field "role" :type "nominal" :title nil
+                 :scale {:domain ["Posting" "Opening reports"]}}})))
 
 ;; ---------------------------------------------------------------------------
 ;; data.org rendering
@@ -437,46 +366,48 @@
 ;; View model: KPIs and chart specs, derived from the computed stats
 ;; and written into stats.json alongside the raw numbers.
 
+(defn human-days
+  "Compact duration for a KPI card: \"7.2d\", \"38d\", \"5mo\", \"3.5y\"."
+  [days]
+  (cond
+    (< days 10)              (str (/ (Math/round (* days 10.0)) 10.0) "d")
+    (< days 60)              (str (Math/round (double days)) "d")
+    (< days (* 2 year-days)) (str (Math/round (/ days 30.44)) "mo")
+    :else                    (str (/ (Math/round (* 10.0 (/ days 365.25))) 10.0) "y")))
+
 (defn view-kpis
   "Ordered KPI cards as {:v value :l label :s sub?} maps, nil-filtered."
   [stats]
-  (let [{:keys [reports-per-type open-closed-ratio open-last-year time-to-close
-                email-ratio total-participants total-contributors total-maintainers]} stats
-        pct  #(when % (str (Math/round (* 100.0 %)) "%"))
-        n-yr (reduce + (vals reports-per-type))]
+  (let [{:keys [open-closed-ratio unanswered monthly-flows time-to-resolve]} stats
+        pct #(when % (str (Math/round (* 100.0 %)) "%"))]
     (filterv some?
-      [{:v n-yr :l "Reports (last 12 months)" :s (str open-last-year " still open")}
-       {:v (:open open-closed-ratio) :l "Open (all time)"
-        :s (str (pct (:ratio open-closed-ratio)) " of all")}
-       {:v (:closed open-closed-ratio) :l "Closed (all time)"}
-       (when time-to-close
-         {:v (str (:median-days time-to-close) "d") :l "Median to close"
-          :s (str "avg " (:avg-days time-to-close) "d")})
-       {:v (or (:ratio email-ratio) "--") :l "Report/email ratio (last 12 months)"
-        :s (str (:reports-last-year email-ratio) " reports / "
-                (:emails-last-year email-ratio) " emails")}
-       {:v total-participants :l "Participants"
-        :s (str total-contributors " contributors")}
-       {:v total-maintainers :l "Maintainers"}])))
+      [{:v (:open open-closed-ratio) :l "Open reports"
+        :s (some-> (pct (:ratio open-closed-ratio)) (str " of all reports"))}
+       {:v unanswered :l "Unanswered" :s "open, no reply yet"}
+       ;; Same window as the flows chart: the 12 calendar months.
+       (let [opened (reduce + (map :opened monthly-flows))
+             closed (reduce + (map :closed monthly-flows))]
+         {:v (format "%+d" (- opened closed)) :l "Backlog change (last 12 months)"
+          :s (str opened " opened, " closed " closed")})
+       (when time-to-resolve
+         {:v (human-days (:median-days time-to-resolve))
+          :l "Median time to resolve (opened in the last 12 months)"
+          :s (str/join ", " (for [t (by-type-order (:by-type time-to-resolve))]
+                              (str t " " (human-days (get-in time-to-resolve [:by-type t])))))})])))
 
 (defn view-charts
   "Ordered Vega-Lite chart specs as {:id dom-id :spec spec} maps,
   nil-filtered."
   [stats]
-  (let [{:keys [reports-per-type reports-by-month time-to-close top-openers
-                closed-cancel participants-by-month contributors-by-month
-                maintainers-by-month]} stats]
+  (let [{:keys [monthly-flows backlog-age close-reasons active-people]} stats]
     (filterv some?
-      [{:id "chart-month"   :spec (chart-by-month reports-by-month)}
-       {:id "chart-type"    :spec (chart-per-type reports-per-type)}
-       {:id "chart-people" :spec (chart-people participants-by-month
-                                               contributors-by-month
-                                               maintainers-by-month)}
-       (when time-to-close
-         {:id "chart-ttc"    :spec (chart-ttc time-to-close)})
-       {:id "chart-openers" :spec (chart-openers top-openers)}
-       (when (seq closed-cancel)
-         {:id "chart-cancel" :spec (chart-cancel-breakdown closed-cancel)})])))
+      [(when (seq monthly-flows)
+         {:id "chart-flows" :spec (chart-flows monthly-flows (mapv :month active-people))})
+       (when (seq backlog-age)
+         {:id "chart-age" :spec (chart-backlog-age backlog-age)})
+       (when (seq close-reasons)
+         {:id "chart-reasons" :spec (chart-close-reasons close-reasons)})
+       {:id "chart-people" :spec (chart-people active-people)}])))
 
 (defn render-shell
   "Static data.html shell: nav, empty KPI/chart containers, the JS-less
@@ -523,10 +454,9 @@
 
 (defn write-stats-json!
   "Write reports/stats.json for `source-name`: `reports` are its
-  reports as bone-export pulled them, `maintainers` the count of its
-  current maintainers."
-  [out-file db source-name maintainers reports]
-  (let [stats   (compute-stats reports db source-name maintainers)
+  reports as bone-export pulled them."
+  [out-file db source-name reports]
+  (let [stats   (compute-stats reports db source-name)
         ;; The data.html view model; the raw stat keys stay for other
         ;; consumers.
         payload (assoc stats :kpis   (view-kpis stats)
